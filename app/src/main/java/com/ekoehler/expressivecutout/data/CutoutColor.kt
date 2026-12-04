@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  * home screen. Each picker chooses which roles it offers, so the tiers only show where a neutral
  * fill belongs.
  */
-enum class DynamicRole(val forcesDarkScheme: Boolean = false) {
+enum class DynamicRole(val forcesDarkScheme: Boolean = false, val isOnColor: Boolean = false) {
     PRIMARY,
     SECONDARY,
     TERTIARY,

@@ -38,6 +38,7 @@ import com.ekoehler.expressivecutout.data.EmptyPillInfoPreferences
 import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
 import com.ekoehler.expressivecutout.data.InfoSide
 import com.ekoehler.expressivecutout.swe.SweWidget
+import com.ekoehler.expressivecutout.data.UnreadShape
 import com.ekoehler.expressivecutout.swe.widgets.UnreadWidget
 import com.ekoehler.expressivecutout.system.ShizukuState
 import com.ekoehler.expressivecutout.system.ShizukuStatus
@@ -233,7 +234,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         eventPreferences.hotspotCountStyle.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5_000),
-            initialValue = EventPreferences.DEFAULT_HOTSPOT_STYLE,
+            initialValue = UnreadWidget(id = "hotspot", shape = UnreadShape.STAR, countSilent = true),
         )
 
     val hotspotTurnOffColor: StateFlow<CutoutColor?> =
