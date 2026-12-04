@@ -1,7 +1,14 @@
 package com.ekoehler.expressivecutout.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -16,6 +23,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,12 +48,28 @@ fun BackNavBar(
     modifier: Modifier = Modifier,
 ) {
     val haptics = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val arrowWidth by animateDpAsState(
+        targetValue = if (pressed) ARROW_PRESSED_WIDTH else ARROW_SIZE,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+        ),
+        label = "backArrowWidth",
+    )
+
+    LaunchedEffect(pressed) {
+        if (pressed) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
+
     Surface(
-        // The whole pill is the back target.
-        modifier = modifier.clickable {
-            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-            onBack()
-        },
+        // The whole pill is the back target; the arrow stretches while it is pressed.
+        modifier = modifier.clickable(
+            interactionSource = interactionSource,
+            indication = LocalIndication.current,
+            onClick = onBack,
+        ),
         shape = RoundedCornerShape(32.dp),
         color = MaterialTheme.colorScheme.primary,
         contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -56,7 +82,7 @@ fun BackNavBar(
         ) {
             Box(
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(width = arrowWidth, height = ARROW_SIZE)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface),
                 contentAlignment = Alignment.Center,
@@ -71,8 +97,15 @@ fun BackNavBar(
                 text = title,
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
-                modifier = Modifier.padding(end = 20.dp),
+                // Only the title animates its width, so the pressed arrow is not re-animated or clipped
+                modifier = Modifier
+                    .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))
+                    .padding(end = 20.dp),
             )
         }
     }
 }
+
+/** Back arrow geometry: a circle at rest that stretches into a pill while pressed. */
+private val ARROW_SIZE = 44.dp
+private val ARROW_PRESSED_WIDTH = 54.dp

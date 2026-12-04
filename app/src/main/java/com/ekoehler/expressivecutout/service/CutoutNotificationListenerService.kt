@@ -219,6 +219,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         _bound.value = true
         observeBehaviour()
         seedMediaArt()
+        publishUnreadCounts()
         // Registered up front, not when a call starts: a dialer's leftover call notification has to
         // be recognisable as stale on the very first post we see of it.
         traceCall("listener connected; call state registered=${callStateMonitor.start(::onCallStateIdle)}")
@@ -245,6 +246,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
     override fun onListenerDisconnected() {
         if (instance === this) instance = null
         _bound.value = false
+        _unreadCounts.value = UnreadCounts()
     }
 
     /**
@@ -254,6 +256,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
     override fun onDestroy() {
         if (instance === this) instance = null
         _bound.value = false
+        _unreadCounts.value = UnreadCounts()
         // Drop the effects mute by hand before the job that would have done it dies with the scope:
         // a fetch-back caught mid-flight by a teardown must not leave the device silent.
         if (mutedReturns > 0) setEffectsMuted(false)
@@ -593,6 +596,12 @@ class CutoutNotificationListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
+        processPosted(sbn, rankingMap)
+        publishUnreadCounts(rankingMap)
+    }
+
+    /** The posted-notification handling proper, split out so [onNotificationPosted] can recount after any early return. */
+    private fun processPosted(sbn: StatusBarNotification?, rankingMap: RankingMap?) {
         val notification = sbn ?: return
 
         // System UI's own notices (USB, battery saver, screenshots...) never reach the island.
@@ -822,6 +831,24 @@ class CutoutNotificationListenerService : NotificationListenerService() {
             MediaArtBus.update(null)
         }
         super.onNotificationRemoved(sbn)
+        publishUnreadCounts(runCatching { currentRanking }.getOrNull())
+    }
+
+    /**
+     * Recounts the notifications on the panel that the island would surface and publishes them to
+     * [unreadCounts]. Only counts, never reads a title or body.
+     */
+    private fun publishUnreadCounts(rankingMap: RankingMap? = null) {
+        val active = runCatching { activeNotifications }.getOrNull()
+        if (active == null) {
+            Log.w(TAG, "activeNotifications unavailable; keeping previous unread counts")
+            return
+        }
+        val surfaced = active.filter { it.shouldSurface() }
+        _unreadCounts.value = UnreadCounts(
+            all = surfaced.size,
+            nonSilent = surfaced.count { !isSilentNotification(it, rankingMap) },
+        )
     }
 
     /**
@@ -966,12 +993,18 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      */
     private fun handleTimer(sbn: StatusBarNotification) {
         val timer = TimerNotificationParser.parse(sbn)
+
+        if (!TimerNotificationParser.mayTakeTile(isPaused = timer.pausedRemainingMs != null, key = sbn.key, currentKey = currentTimerKey)) {
+            return
+        }
+
         RunningTimerBus.update(
             RunningTimer(
                 endElapsedRealtimeMs = timer.endElapsedRealtimeMs,
                 pausedRemainingMs = timer.pausedRemainingMs,
                 label = timer.label,
                 actions = timer.actions,
+                countsUp = timer.countsUp,
             ),
         )
         if (sbn.key != currentTimerKey) {
@@ -1068,6 +1101,11 @@ class CutoutNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "CutoutNotifListener"
+
+        private val _unreadCounts = MutableStateFlow(UnreadCounts())
+
+        /** How many notifications are on the panel; zeroed while the listener is unbound. */
+        val unreadCounts: StateFlow<UnreadCounts> = _unreadCounts.asStateFlow()
 
         /** Packages whose notifications are dropped outright. */
         private val IGNORED_PACKAGES = setOf("com.android.systemui")
@@ -1209,3 +1247,6 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         }
     }
 }
+
+/** Notification totals on the panel: [all] of them, and [nonSilent] those that are not silent. */
+data class UnreadCounts(val all: Int = 0, val nonSilent: Int = 0)

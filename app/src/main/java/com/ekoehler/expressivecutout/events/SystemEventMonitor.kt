@@ -26,6 +26,7 @@ import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.core.content.getSystemService
 import com.ekoehler.expressivecutout.R
+import com.ekoehler.expressivecutout.system.CellSignalMonitor
 import com.ekoehler.expressivecutout.core.CutoutSignal
 import com.ekoehler.expressivecutout.core.DeviceLockBus
 import com.ekoehler.expressivecutout.core.IslandEventBus
@@ -53,6 +54,7 @@ class SystemEventMonitor(
 
     private val connectivityManager = context.getSystemService<ConnectivityManager>()
     private val audioManager = context.getSystemService<AudioManager>()
+    private val cellSignalMonitor = CellSignalMonitor(context)
 
     @Volatile
     private var isLowBatteryState = false
@@ -338,7 +340,15 @@ class SystemEventMonitor(
             )
         }
 
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            // The 2-arg overload is the only one available below API 30
+            @Suppress("DEPRECATION")
+            val level = WifiManager.calculateSignalLevel(caps.signalStrength, WIFI_LEVELS)
+            WifiBus.publish(WifiStatus(level))
+        }
+
         override fun onLost(network: Network) {
+            WifiBus.publish(null)
             emit(
                 SystemEventPayload(
                     type = SystemEventType.WIFI_DISCONNECTED,
@@ -391,6 +401,14 @@ class SystemEventMonitor(
         val initialPlugged = initialStatus?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
         val initialBatteryStatus = initialStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val initialCap = getBatteryChargeCap(context)
+        BatteryBus.publish(
+            BatteryStatus(
+                initialLevel,
+                initialPlugged == BatteryManager.BATTERY_PLUGGED_AC ||
+                    initialPlugged == BatteryManager.BATTERY_PLUGGED_USB ||
+                    initialPlugged == BatteryManager.BATTERY_PLUGGED_WIRELESS,
+            ),
+        )
 
         // Seed state so an already-full battery on service start does not fire a spurious event
         isFullyChargedState = initialPlugged > 0 && (
@@ -408,6 +426,7 @@ class SystemEventMonitor(
         // Each registration is guarded: one the system refuses must not stop the rest from starting.
         runCatching { audioManager?.registerAudioDeviceCallback(audioDeviceCallback, null) }
         runCatching { connectivityManager?.registerNetworkCallback(wifiRequest(), wifiCallback) }
+        runCatching { cellSignalMonitor.start() }
         runCatching { connectivityManager?.registerNetworkCallback(vpnRequest(), vpnCallback) }
 
         runCatching {
@@ -430,11 +449,14 @@ class SystemEventMonitor(
     fun stop() {
         stopLockPolling()
         isDeviceCurrentlyLocked = false
+        BatteryBus.publish(null)
+        WifiBus.publish(null)
         scope.cancel()
         runCatching { context.unregisterReceiver(broadcastReceiver) }
         runCatching { context.contentResolver.unregisterContentObserver(adbWifiObserver) }
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
         runCatching { connectivityManager?.unregisterNetworkCallback(wifiCallback) }
+        runCatching { cellSignalMonitor.stop() }
         runCatching { connectivityManager?.unregisterNetworkCallback(vpnCallback) }
     }
 
@@ -657,12 +679,14 @@ class SystemEventMonitor(
             plugged == BatteryManager.BATTERY_PLUGGED_USB ||
             plugged == BatteryManager.BATTERY_PLUGGED_WIRELESS
 
+        val level = if (scale > 0 && rawLevel >= 0) (rawLevel * 100 / scale) else getBatteryLevel(context)
+        BatteryBus.publish(BatteryStatus(level, isPlugged))
+
         if (!isPlugged) {
             isFullyChargedState = false
             return
         }
 
-        val level = if (scale > 0 && rawLevel >= 0) (rawLevel * 100 / scale) else getBatteryLevel(context)
         val cap = getBatteryChargeCap(context)
 
         val isStatusFull = status == BatteryManager.BATTERY_STATUS_FULL
@@ -734,6 +758,7 @@ class SystemEventMonitor(
 
     private companion object {
         const val LOCK_POLL_INTERVAL_MS = 150L
+        const val WIFI_LEVELS = 5
         const val GLOBAL_ADB_WIFI_ENABLED = "adb_wifi_enabled"
         const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
         const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"

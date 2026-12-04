@@ -141,12 +141,11 @@ private fun ProfileList(
 
         Spacer(Modifier.height(24.dp))
 
-        VersionCard(versionName = versionName, shape = cardShape(first = true))
-
+        // Group 1: settings
         ThemeCard(
             selected = theme,
             onSelect = viewModel::setTheme,
-            shape = cardShape(),
+            shape = cardShape(first = true),
         )
 
         LanguageCard(
@@ -166,7 +165,12 @@ private fun ProfileList(
             onOpenTesting()
         })
 
-        ExportSettingsCard(cardShape(), onExportSettings, onImportSettings)
+        ExportSettingsCard(cardShape(last = true), onExportSettings, onImportSettings)
+
+        Spacer(Modifier.height(12.dp))
+
+        // Group 2: version and permissions
+        VersionCard(versionName = versionName, shape = cardShape(first = true))
 
         PermissionDetailsCard(shape = cardShape(last = true), onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -416,9 +420,15 @@ private fun LanguageRow(
     }
 }
 
-/** The installed version, shown large in a card of its own. */
+/**
+ * The installed version, shown large in a card of its own. A pre-release suffix ("0.4.2-beta")
+ * becomes the trailing badge instead of being spelled out in the big number.
+ */
 @Composable
 private fun VersionCard(versionName: String, shape: Shape) {
+    val number = versionName.substringBefore('-')
+    val preRelease = versionName.contains('-')
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = shape,
@@ -434,12 +444,28 @@ private fun VersionCard(versionName: String, shape: Shape) {
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                text = versionName,
-                style = MaterialTheme.typography.displaySmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = number,
+                    style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (preRelease) {
+                    Spacer(Modifier.width(12.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.version_beta),
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
         }
     }
 }

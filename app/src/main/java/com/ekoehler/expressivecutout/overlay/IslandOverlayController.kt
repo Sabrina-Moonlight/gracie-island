@@ -831,6 +831,18 @@ class IslandOverlayController(private val context: Context) {
         composeView = view
         layoutParams = params
         installTouchableRegion(view)
+        syncTouchable()
+    }
+
+    /**
+     * Re-applies the touch flag from the current state. A newly added window needs it because it
+     * starts non-touchable (for example after the device is locked and unlocked).
+     */
+    private fun syncTouchable() {
+        setTouchable(
+            !previewPinned && (currentEvent.value != null || satelliteEvent.value != null ||
+                (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)),
+        )
     }
 
     /**

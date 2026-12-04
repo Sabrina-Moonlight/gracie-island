@@ -1,0 +1,291 @@
+[
+  {
+    "version": "0.4.2-beta",
+    "description": "Content colours, new SWE widgets and translations",
+    "features": [
+      "Content colours: set the badge container and content, app name, timestamp and title colours of the expanded cutout (replaces the notification badge colour)",
+      "Progress bar colour for the music and download progress bars",
+      "New SWE widgets: network (can hide while Wi-Fi is connected), Wi-Fi, sound mode and spacer",
+      "Circular battery widget style, with an optional percentage inside the circle",
+      "SWE widget containers share one shape, and corners next to another widget are rounded automatically",
+      "SWE tap action can open the notification panel",
+      "Simplified Chinese translation",
+      "Ukrainian translation"
+    ],
+    "bugfixes": [
+      "The overlays now follow the language selected in the app",
+      "Wrong back navigation bar colour below Android API 37.2"
+    ]
+  },
+  {
+    "version": "0.4.1-beta",
+    "description": "Hotspot devices, blurred navbar and timer fixes",
+    "features": [
+      "Hotspot system event shows the number of connected devices",
+      "Status dot side setting, and the status dot now sits in the header of the expanded cutout",
+      "Reworked Profile tab UI",
+      "Blurred navigation bar with a back button animation (blur needs Android API 37.2+)",
+      "No contrast scrim behind the 3-button navigation bar"
+    ],
+    "bugfixes": [
+      "The SWE cutout no longer stops reacting to taps (no animation, no action) after locking and unlocking the device",
+      "The status dot sits closer to the physical camera",
+      "Crash when the status dot animation went to negative values",
+      "Turning the hotspot off is now detected",
+      "Upcoming timers now show in the timer dynamic tile",
+      "Timers from TickTick and other third-party apps are detected, with their buttons",
+      "Wrong blur colour on app start"
+    ]
+  },
+  {
+    "version": "0.4.0-beta",
+    "description": "SWE, notch, Shizuku and gestures",
+    "features": [
+      "Expanded notch mode: a mode for expanded cutout that goes well with the noth mode",
+      "Music like: added a way to like songs in the media player when supported",
+      "Shizuku auto triggers for hiding notification bar icons",
+      "Persistent system events: they're not forced to disappear after a few seconds. System events can now chill with you",
+      "Gestures: configure gestures for the different cutouts",
+      "SWE widgets: you can now add and configure widgets in your SWE cutout",
+      "Show SWE cutout: you can now hide the SWE cutout while keeping its on tap action"
+    ],
+    "bugfixes": [
+      "Fixed hotspot system event (worked until Android 11)"
+    ]
+  },
+  {
+    "version": "0.3.2-beta",
+    "description": "Notch and 0.3.1 fixes",
+    "features": [
+      "Notch mode: allows you to display a nice notch instead of the island",
+      "Blur cover in music dynamic tile",
+      "Notification icon color: tint the notification icon (and its source app name and timestamp) with the Material color, the app's own color, or a custom color"
+    ],
+    "bugfixes": [
+      "Swiping a notification away on the island now also clears it from the notification panel",
+      "\"Automatically dismiss notifications\" is renamed \"Keep notifications out of shade\" to describe what it actually does"
+    ]
+  },
+  {
+    "version": "0.3.1-beta",
+    "description": "Music fixes, status bar auto hide and UI animations",
+    "features": [
+      "Customization for the music tile (blur buttons, dim background...)",
+      "Auto-hide system icons when permission dots expand the normal cutout on the right",
+      "DIAW (Dismiss inside a window): a new cool animation when dismissing the expanded cutout"
+    ],
+    "bugfixes": [
+      "Permission dots used to override right icons/texts in the normal cutout. They now expand the cutout to the right",
+      "Adaptive colors used to fallback automatically on the music dynamic tile (buttons, ring, cover fallback...)"
+    ]
+  },
+  {
+    "version": "0.3.0-beta",
+    "description": "Music and call tile rework, translations and status-bar automation",
+    "features": [
+      "Reworked music tile: customisable buttons (colour, text), wavy progress bar, cover art as the background, a mini player, a right-hand button on the normal cutout, and optimisations throughout",
+      "Reworked call tile: customisable buttons (colour, text), mini call, and a whole new normal cutout UI",
+      "Titles and UI improvements",
+      "Translations (EN, FR, TR)",
+      "Shevery support (to be user tested)",
+      "The notification icons, system icons and clock can each be hidden always, or automatically while the cutout is wider than usual"
+    ],
+    "bugfixes": [
+      "The call tile now closes when the call ends"
+    ]
+  },
+  {
+    "version": "0.2.0-beta",
+    "description": "Shizuku, adaptive colours and permission dots",
+    "features": [
+      "Automatically dismiss notifications once the island has shown them (best-effort — Android allows nothing better)",
+      "Display notifications while Do Not Disturb is on, tied to automatic dismissal",
+      "Shizuku implementation: hide notification heads-up, the clock, notification icons and system icons",
+      "Recent colours are saved in the colour picker",
+      "Haptics when the island pops",
+      "Click outside the island to close it (anuragdeshpande)",
+      "Persistent lock / unlock icons (anuragdeshpande)",
+      "Permission dots for location, camera and microphone",
+      "Adaptive colour for text, background, stroke and buttons (anuragdeshpande)",
+      "Option to ignore silent notifications (anuragdeshpande)",
+      "The expanded notification grows to fit multi-line text (anuragdeshpande)",
+      "Page transitions (anuragdeshpande)",
+      "More system events (anuragdeshpande)",
+      "Split mode",
+      "Contributing rules and coding style",
+      "@Stable and @Immutable refactor, so the island skips recomposition it doesn't need"
+    ],
+    "bugfixes": [
+      "Progress notifications",
+      "Notification loop for the same app",
+      "Stick to camera in horizontal mode",
+      "The music cover was not a circle",
+      "The custom expanded height no longer applies to the music tile, which sizes itself from its own content",
+      "The album cover comes back on its own after an app update, instead of waiting for the next track"
+    ]
+  },
+  {
+    "version": "0.1.3-beta",
+    "description": "Settings save, SWE and progress bar",
+    "features": [
+      "Settings export and import as JSON: allows saving and device transfer",
+      "SWE (Shows When Empty): the cutout can now stay on the screen even when no notification is displayed",
+      "SWE options: you can configure SWE to start shortcuts and apps on click (or not)",
+      "Added progress notifications to normal and expanded cutout",
+      "Added haptics to the app navigation and the SWE",
+      "Added OLED black for cutout",
+      "Animations for action buttons"
+    ],
+    "bugfixes": []
+  },
+  {
+    "version": "0.1.2-beta",
+    "description": "Per-app configuration and the assistant tile",
+    "features": [
+      "Per-app configuration: choose which apps the island reacts to, and restrict an app to the normal cutout only",
+      "Assistant dynamic tile"
+    ],
+    "bugfixes": [
+      "Music dynamic tile",
+      "Call dynamic tile"
+    ]
+  },
+  {
+    "version": "0.1.1-beta",
+    "description": "Maintenance release",
+    "features": [
+      "Automated release builds through GitHub Actions"
+    ],
+    "bugfixes": [
+      "Dynamic tiles",
+      "Crash when the cutout corner radius was set to 0 dp",
+      "Horizontal notification panel"
+    ]
+  },
+  {
+    "version": "0.1.0-beta",
+    "description": "First public beta — incoming calls and expressive animations",
+    "features": [
+      "Incoming-call tile with the caller's name, their number, and decline / answer buttons, opening the in-call view on tap",
+      "Animations screen: choose an expressive spring or ease-in-out style and tune speed and bounce against a live example",
+      "Every screen drops its title bar for a fading top edge, so the content starts higher and scrolls away under the status bar",
+      "Opt-in two-row incoming-call layout, with the number ellipsized under the name so it clears the camera",
+      "The expanded incoming layout now matches the expanded cutout size and uses a single bottom-aligned label",
+      "Incoming tile pinned to 80% of the screen width, with its own test-call button",
+      "Call cutout width adapts to the length of the caller's name",
+      "The in-app test call simulates a real incoming call",
+      "\"Buy me a coffee\" card in Profile"
+    ],
+    "bugfixes": []
+  },
+  {
+    "version": "0.0.8-alpha",
+    "description": "Per-event customisation",
+    "features": [
+      "Material icon selector for events, replacing the app-icon picker, with a search filter over the full icon library",
+      "Per-event duration settings",
+      "Animated-icon and loop toggles for each event",
+      "Per-event colour override with a reset",
+      "The charging event now animates"
+    ],
+    "bugfixes": []
+  },
+  {
+    "version": "0.0.7-alpha",
+    "description": "Timer tile",
+    "features": [
+      "Timer dynamic tile that mirrors the system countdown",
+      "Behaviour: slider to scale the island animation duration between 0 and 1000 ms",
+      "Appearance: stroke options animate in and out",
+      "Icon container colour for the phone and timer tiles, previewed in the tile list"
+    ],
+    "bugfixes": [
+      "Detect Android 16+ live-update timers, so Google Clock countdowns are picked up",
+      "Show the clock app's real button labels instead of substituted text",
+      "Pause flips to Resume live while the timer is paused",
+      "The timer pill dismisses immediately when the timer is reset",
+      "The settings list refreshes the accessibility grant on resume"
+    ]
+  },
+  {
+    "version": "0.0.6-alpha",
+    "description": "Phone tile and lockscreen behaviour",
+    "features": [
+      "Phone dynamic tile: live call with contact photo, call duration, and call actions",
+      "Hide on lockscreen — the overlay tears itself down while the device is locked",
+      "Predictive back gesture with a matching navigation animation",
+      "Unlock animation",
+      "Separate hang-up and secondary button colours on the phone tile",
+      "Event icons renamed to Events, with a dynamic primary-colour toggle for every event",
+      "Events can pick a Material You colour role and an opacity",
+      "Appearance and disappearance animation for the normal cutout",
+      "Overlay access card in the main settings list, and a reordered permissions screen",
+      "QUERY_ALL_PACKAGES replaced with a scoped queries declaration for launcher apps"
+    ],
+    "bugfixes": []
+  },
+  {
+    "version": "0.0.5-alpha",
+    "description": "Dynamic tiles and music playback",
+    "features": [
+      "Dynamic tiles, starting with a now-playing music tile: album art, playback controls, and per-tile settings screens",
+      "Album art spins while playback runs and freezes when paused",
+      "The music cutout stays pinned up for as long as playback is live",
+      "Customisable music tile buttons: colour, opacity, rounded corners, and shape presets",
+      "Swipe to dismiss, with its own settings",
+      "One shared colour picker with dynamic roles, hex entry, and overridable presets"
+    ],
+    "bugfixes": [
+      "Dynamic tiles split away from system events into their own model, prefs, and screen",
+      "The music tile no longer reappears after its notification is dismissed",
+      "More material play / pause button"
+    ]
+  },
+  {
+    "version": "0.0.4-alpha",
+    "description": "Backgrounds and swipe gestures",
+    "features": [
+      "Dedicated background screen: separate normal and expanded fills, gradients, and opacity",
+      "Shrink the expanded cutout by swiping up, toggleable in Behaviour",
+      "Segmented reply field — cancel, input, and send as one connected bar",
+      "Card in Profile that opens the GitHub repository"
+    ],
+    "bugfixes": [
+      "Touches around the cutout reach the notification shade without resizing the window"
+    ]
+  },
+  {
+    "version": "0.0.3-alpha",
+    "description": "Notifications and inline replies",
+    "features": [
+      "Notification actions and inline reply, plus the Wi-Fi network name on connect",
+      "Style options for the action buttons and the reply field",
+      "Customisable send / cancel reply button colours",
+      "Test notification with action buttons, inline reply, and a 15-second auto-dismiss"
+    ],
+    "bugfixes": [
+      "The preview reflects the action-button toggle, and swatch selection rings are no longer clipped",
+      "Back from Action buttons returns to Appearance, then to Settings",
+      "Removed the feature that required the background location permission"
+    ]
+  },
+  {
+    "version": "0.0.2-alpha",
+    "description": "Size, position and behaviour",
+    "features": [
+      "Size and position controls for the island, alongside the first behaviour options",
+      "Global switch to turn the cutout off entirely"
+    ],
+    "bugfixes": [
+      "Smoother animation, and a window-resize delay that stops the island from jumping"
+    ]
+  },
+  {
+    "version": "0.0.1-alpha",
+    "description": "First build",
+    "features": [
+      "Expressive Cutout: a dynamic island overlay for punch-hole displays"
+    ],
+    "bugfixes": []
+  }
+]

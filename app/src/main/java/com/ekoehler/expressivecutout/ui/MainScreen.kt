@@ -223,6 +223,7 @@ fun MainScreen(viewModel: AppViewModel = viewModel()) {
                             onOpenBackground = { settingsRoute = SettingsRoute.Background },
                             onOpenActionButtons = { settingsRoute = SettingsRoute.ActionButtons },
                             onOpenDismissWindow = { settingsRoute = SettingsRoute.DismissWindow },
+                            onOpenContentColors = { settingsRoute = SettingsRoute.ContentColors },
                             onOpenShizuku = { settingsRoute = SettingsRoute.Shizuku },
                             onOpenPermissionDot = { settingsRoute = SettingsRoute.PermissionDot },
                             onOpenSystemEvents = { settingsRoute = SettingsRoute.SystemEvents },
@@ -304,6 +305,7 @@ fun MainScreen(viewModel: AppViewModel = viewModel()) {
                         SettingsRoute.Background -> stringResource(R.string.appearance_background_color)
                         SettingsRoute.ActionButtons -> stringResource(R.string.action_buttons_title)
                         SettingsRoute.DismissWindow -> stringResource(R.string.appearance_window_dismiss_title)
+                        SettingsRoute.ContentColors -> stringResource(R.string.content_colors_title)
                         SettingsRoute.Shizuku -> stringResource(R.string.shizuku_options_title)
                         SettingsRoute.PermissionDot -> stringResource(R.string.permission_dot_title)
                         SettingsRoute.SystemEvents -> stringResource(R.string.integrations_system_events_title)

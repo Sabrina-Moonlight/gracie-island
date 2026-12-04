@@ -136,7 +136,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -3234,7 +3238,7 @@ private fun timerRemainingText(): String? {
     val timer by RunningTimerBus.state.collectAsStateWithLifecycle()
     val t = timer ?: return null
     val end = t.endElapsedRealtimeMs
-    val remainingMs = if (end != null) {
+    val ms = if (end != null) {
         var nowElapsed by remember(end) { mutableStateOf(SystemClock.elapsedRealtime()) }
         LaunchedEffect(end) {
             while (true) {
@@ -3242,11 +3246,11 @@ private fun timerRemainingText(): String? {
                 delay(250L)
             }
         }
-        (end - nowElapsed).coerceAtLeast(0L)
+        (if (t.countsUp) nowElapsed - end else end - nowElapsed).coerceAtLeast(0L)
     } else {
         (t.pausedRemainingMs ?: return null).coerceAtLeast(0L)
     }
-    return formatCallDuration((remainingMs + 999L) / 1_000L)
+    return formatCallDuration(if (t.countsUp) ms / 1_000L else (ms + 999L) / 1_000L)
 }
 
 /** Formats an elapsed timestamp into a relative time string (e.g. "Now", "5s ago", "2m ago", "2h ago", "1d ago"). */
@@ -3265,6 +3269,51 @@ fun formatNotificationHeader(
     showAppName = showAppName,
     showTimestamp = showTimestamp,
 )
+
+/**
+ * The notification header line with the app name and the relative time painted in their own
+ * colours. Visibility and the " • " separator follow [NotificationHeaderResolver.formatHeader];
+ * null when neither part is shown.
+ */
+private fun notificationHeaderText(
+    appName: String?,
+    relativeTime: String?,
+    showAppName: Boolean,
+    showTimestamp: Boolean,
+    appNameColor: Color,
+    timestampColor: Color,
+): AnnotatedString? {
+    val showApp = showAppName && !appName.isNullOrBlank()
+    val showTime = showTimestamp && !relativeTime.isNullOrBlank()
+    if (!showApp && !showTime) return null
+    return buildAnnotatedString {
+        if (showApp) withStyle(SpanStyle(color = appNameColor)) { append(appName) }
+        if (showTime) {
+            withStyle(SpanStyle(color = timestampColor)) {
+                if (showApp) append(" • ")
+                append(relativeTime)
+            }
+        }
+    }
+}
+
+/** How much a custom progress colour is lightened to make its track. */
+private const val CUSTOM_TRACK_LIGHTEN = 0.5f
+
+/** Opacity of the track derived from a custom progress colour. */
+private const val CUSTOM_TRACK_ALPHA = 0.7f
+
+/**
+ * The bar colour and track colour for a progress indicator, as a pair. A null [custom] keeps the
+ * theme's primary and primaryContainer; otherwise the track is [custom] lightened.
+ */
+@Composable
+private fun progressColors(custom: Color?): Pair<Color, Color> =
+    if (custom != null) {
+        custom to lerp(custom, Color.White, CUSTOM_TRACK_LIGHTEN).copy(alpha = CUSTOM_TRACK_ALPHA)
+    } else {
+        MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer
+    }
 
 @Composable
 fun rememberRelativeTime(postTimeMs: Long?): String? {
@@ -3358,11 +3407,14 @@ private fun ExpandedContent(
     }
     val density = LocalDensity.current
     val relativeTime = rememberRelativeTime(event.postTimeMs)
-    val headerText = formatNotificationHeader(
+    val eventColor = event.primaryColor()
+    val headerText = notificationHeaderText(
         appName = event.appName,
         relativeTime = relativeTime,
         showAppName = appearance.showSourceAppName,
         showTimestamp = appearance.showTimestamp,
+        appNameColor = appearance.appNameColor?.resolve(eventColor, eventColor) ?: event.accent,
+        timestampColor = appearance.timestampColor?.resolve(eventColor, eventColor) ?: event.accent,
     )
     val contentAlpha = if (expandProgress >= 1f) 1f else ((expandProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
     val contentWidthModifier = if (targetWidthDp > 36) {
@@ -3435,7 +3487,13 @@ private fun ExpandedContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                IconBadge(event = event, badgeSize = 44.dp, iconSize = 26.dp)
+                IconBadge(
+                    event = event,
+                    badgeSize = 44.dp,
+                    iconSize = 26.dp,
+                    defaultContainer = appearance.badgeContainerColor?.resolve(eventColor, eventColor),
+                    defaultGlyph = appearance.badgeContentColor?.resolve(eventColor, eventColor),
+                )
                 AnimatedStatusDot(
                     color = event.statusDotColor.takeIf { statusDotEnabled },
                     sizeDp = 8.dp,
@@ -3444,7 +3502,6 @@ private fun ExpandedContent(
                     if (headerText != null) {
                         Text(
                             text = headerText,
-                            color = event.accent,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
@@ -3453,7 +3510,7 @@ private fun ExpandedContent(
                     }
                     Text(
                         text = event.label,
-                        color = LocalContentColor.current,
+                        color = appearance.titleColor?.resolve(eventColor, eventColor) ?: LocalContentColor.current,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
@@ -3485,6 +3542,8 @@ private fun ExpandedContent(
                         }
                     }
 
+                    val (progressBarColor, progressTrackColor) =
+                        progressColors(appearance.progressBarColor?.resolve(eventColor, eventColor))
                     var lastProgressData by remember { mutableStateOf(progressData) }
                     if (progressData != null) lastProgressData = progressData
                     AnimatedVisibility(visible = progressData != null && !progressData.isComplete) {
@@ -3501,8 +3560,8 @@ private fun ExpandedContent(
                             if (p.isIndeterminate) {
                                 LinearProgressIndicator(
                                     modifier = barModifier,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.primaryContainer,
+                                    color = progressBarColor,
+                                    trackColor = progressTrackColor,
                                     strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
                                 )
                             } else {
@@ -3515,8 +3574,8 @@ private fun ExpandedContent(
                                 LinearProgressIndicator(
                                     progress = { animatedFraction },
                                     modifier = barModifier,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    trackColor = MaterialTheme.colorScheme.primaryContainer,
+                                    color = progressBarColor,
+                                    trackColor = progressTrackColor,
                                     strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
                                 )
                             }
@@ -5559,11 +5618,14 @@ internal fun IconBadge(
     badgeSize: Dp,
     iconSize: Dp,
     modifier: Modifier = Modifier,
+    defaultContainer: Color? = null,
+    defaultGlyph: Color? = null,
 ) {
     // A tile's chosen container colour wins: a filled disc with contrasting ink. A per-event colour
     // override then recolours the default look (a faint tinted disc + full-colour glyph). Otherwise
     // "Dynamic color for all events" gives a role-coloured badge with its matching "on" ink, and the
-    // plain default is a faint accent-tinted disc behind a full-accent glyph.
+    // plain default is a faint accent-tinted disc behind a full-accent glyph, unless the user chose
+    // [defaultContainer] / [defaultGlyph] in the content colours screen.
     val container = event.iconContainerColor
     val override = event.colorOverride
     val badgeColor: Color
@@ -5591,8 +5653,8 @@ internal fun IconBadge(
         }
 
         else -> {
-            badgeColor = event.accent.copy(alpha = 0.20f)
-            glyphColor = event.accent
+            badgeColor = defaultContainer ?: event.accent.copy(alpha = 0.20f)
+            glyphColor = defaultGlyph ?: event.accent
         }
     }
     // Same thin ring as the album cover, drawn inside the badge's footprint so nothing shifts.

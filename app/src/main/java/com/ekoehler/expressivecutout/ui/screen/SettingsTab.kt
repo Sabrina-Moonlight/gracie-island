@@ -86,6 +86,7 @@ fun SettingsTab(
     onOpenBackground: () -> Unit,
     onOpenActionButtons: () -> Unit,
     onOpenDismissWindow: () -> Unit,
+    onOpenContentColors: () -> Unit,
     onOpenShizuku: () -> Unit,
     onOpenPermissionDot: () -> Unit,
     onOpenSystemEvents: () -> Unit,
@@ -170,10 +171,12 @@ fun SettingsTab(
                     onOpenBackground,
                     onOpenActionButtons,
                     onOpenDismissWindow,
+                    onOpenContentColors,
                 )
             SettingsRoute.Background -> BackgroundScreen(viewModel, contentPadding)
             SettingsRoute.ActionButtons -> ButtonScreen(viewModel, contentPadding)
             SettingsRoute.DismissWindow -> DismissWindowScreen(viewModel, contentPadding)
+            SettingsRoute.ContentColors -> ContentColorScreen(viewModel, contentPadding)
             SettingsRoute.Shizuku -> ShizukuScreen(viewModel, contentPadding, onOpenPermissionDot)
             SettingsRoute.PermissionDot -> PermissionDotScreen(viewModel, contentPadding)
             SettingsRoute.SystemEvents -> SystemEventsScreen(viewModel, contentPadding, onOpenEvent)
@@ -185,16 +188,16 @@ fun SettingsTab(
 
 /** The screens reachable from the Settings tab. Hoisted to MainScreen so the bottom bar can
  *  switch to a back pill on the detail screens. */
-enum class SettingsRoute { List, SizePosition, DynamicTiles, DynamicTileDetail, Apps, Behaviour, Gestures, ShowsWhenEmpty, Animation, Appearance, Background, ActionButtons, DismissWindow, Shizuku, PermissionDot, SystemEvents, EventDetail }
+enum class SettingsRoute { List, SizePosition, DynamicTiles, DynamicTileDetail, Apps, Behaviour, Gestures, ShowsWhenEmpty, Animation, Appearance, Background, ActionButtons, DismissWindow, ContentColors, Shizuku, PermissionDot, SystemEvents, EventDetail }
 
 /**
  * The screen that back navigation returns to. Most detail screens go straight back to the list,
- * but Background and ActionButtons are reached from Appearance, so they step back there first.
+ * but Background, ContentColors and ActionButtons are reached from Appearance, so they step back there first.
  */
 val SettingsRoute.parent: SettingsRoute
     get() = when (this) {
-        SettingsRoute.Background, SettingsRoute.ActionButtons, SettingsRoute.DismissWindow ->
-            SettingsRoute.Appearance
+        SettingsRoute.Background, SettingsRoute.ActionButtons, SettingsRoute.DismissWindow,
+        SettingsRoute.ContentColors -> SettingsRoute.Appearance
         SettingsRoute.DynamicTileDetail -> SettingsRoute.DynamicTiles
         SettingsRoute.ShowsWhenEmpty -> SettingsRoute.Behaviour
         SettingsRoute.PermissionDot -> SettingsRoute.Shizuku
@@ -207,7 +210,7 @@ val SettingsRoute.depth: Int
     get() = when (this) {
         SettingsRoute.List -> 0
         SettingsRoute.Background, SettingsRoute.ActionButtons, SettingsRoute.DismissWindow,
-        SettingsRoute.DynamicTileDetail, SettingsRoute.ShowsWhenEmpty, SettingsRoute.PermissionDot,
+        SettingsRoute.ContentColors, SettingsRoute.DynamicTileDetail, SettingsRoute.ShowsWhenEmpty, SettingsRoute.PermissionDot,
         SettingsRoute.EventDetail -> 2
         else -> 1
     }
