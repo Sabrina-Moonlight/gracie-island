@@ -69,7 +69,7 @@ import com.ekoehler.expressivecutout.ui.components.groupedShape
 import com.ekoehler.expressivecutout.ui.theme.AppTheme
 
 /** The screens reachable from the Profile tab. Hoisted to MainScreen, like [SettingsRoute]. */
-enum class ProfileRoute { List, PermissionDetails, Testing }
+enum class ProfileRoute { List, Changelog, PermissionDetails, Testing }
 
 /**
  * "Profile" destination: the app-wide theme choice, the version and the app's utility screens.
@@ -80,6 +80,7 @@ fun ProfileTab(
     viewModel: AppViewModel,
     contentPadding: PaddingValues,
     route: ProfileRoute,
+    onOpenChangelog: () -> Unit,
     onOpenPermissionDetails: () -> Unit,
     onOpenTesting: () -> Unit,
     onExportSettings: () -> Unit,
@@ -98,11 +99,13 @@ fun ProfileTab(
             ProfileRoute.List -> ProfileList(
                 viewModel = viewModel,
                 contentPadding = contentPadding,
+                onOpenChangelog = onOpenChangelog,
                 onOpenPermissionDetails = onOpenPermissionDetails,
                 onOpenTesting = onOpenTesting,
                 onExportSettings = onExportSettings,
                 onImportSettings = onImportSettings,
             )
+            ProfileRoute.Changelog -> ChangelogScreen(contentPadding)
             ProfileRoute.PermissionDetails -> PermissionDetailsScreen(contentPadding)
             ProfileRoute.Testing -> TestingScreen(contentPadding)
         }
@@ -113,6 +116,7 @@ fun ProfileTab(
 private fun ProfileList(
     viewModel: AppViewModel,
     contentPadding: PaddingValues,
+    onOpenChangelog: () -> Unit,
     onOpenPermissionDetails: () -> Unit,
     onOpenTesting: () -> Unit,
     onExportSettings: () -> Unit,
@@ -170,7 +174,10 @@ private fun ProfileList(
         Spacer(Modifier.height(12.dp))
 
         // Group 2: version and permissions
-        VersionCard(versionName = versionName, shape = cardShape(first = true))
+        VersionCard(versionName = versionName, shape = cardShape(first = true), onClick = {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onOpenChangelog()
+        })
 
         PermissionDetailsCard(shape = cardShape(last = true), onClick = {
             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -425,12 +432,14 @@ private fun LanguageRow(
  * becomes the trailing badge instead of being spelled out in the big number.
  */
 @Composable
-private fun VersionCard(versionName: String, shape: Shape) {
+private fun VersionCard(versionName: String, shape: Shape, onClick: () -> Unit) {
     val number = versionName.substringBefore('-')
     val preRelease = versionName.contains('-')
 
     Card(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
         shape = shape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
     ) {

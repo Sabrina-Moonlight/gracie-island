@@ -25,6 +25,7 @@ import com.ekoehler.expressivecutout.data.IconSource
 import com.ekoehler.expressivecutout.data.MusicTileSettings
 import com.ekoehler.expressivecutout.data.PhoneTileSettings
 import com.ekoehler.expressivecutout.data.TimerTileSettings
+import com.ekoehler.expressivecutout.system.LocalizedStrings
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -89,6 +90,8 @@ fun SystemEventType.animationLoopsByDefault(): Boolean =
  */
 class IconResolver(private val context: Context) {
 
+    private val strings = LocalizedStrings(context)
+
     private val idGenerator = AtomicLong(0L)
 
     fun resolve(
@@ -104,6 +107,7 @@ class IconResolver(private val context: Context) {
         animatedIconLoop: Map<SystemEventType, Boolean> = emptyMap(),
         eventColorOverrides: Map<SystemEventType, CutoutColor> = emptyMap(),
         appearance: AppearanceSettings = AppearanceSettings(),
+        hotspot: HotspotCard? = null,
     ): IslandEvent {
         val packageName = when (signal) {
             is CutoutSignal.Notification -> signal.packageName
@@ -135,6 +139,7 @@ class IconResolver(private val context: Context) {
                 animatedIconEnabled,
                 animatedIconLoop,
                 eventColorOverrides,
+                hotspot,
             )
             is CutoutSignal.Music -> resolveMusic(signal, signal.packageName, appColor, musicSettings)
             is CutoutSignal.Call -> resolveCall(signal, signal.packageName, appColor, phoneSettings)
@@ -172,7 +177,7 @@ class IconResolver(private val context: Context) {
             // Expanded shows the notification's title and text; the icon conveys the app. A
             // notification with no title promotes its text to the primary line rather than
             // leaving the island to name the app it came from.
-            label = title ?: text ?: context.getString(R.string.island_notification),
+            label = title ?: text ?: strings.get(R.string.island_notification),
             detail = if (title != null) text else null,
             appName = appName,
             postTimeMs = postTimeMs,
@@ -258,14 +263,14 @@ class IconResolver(private val context: Context) {
         val title = signal.title?.takeIf { it.isNotBlank() }
         val appName = signal.packageName.let { NotificationHeaderResolver.resolveAppName(context, it) }
             ?: NotificationHeaderResolver.resolveAppName(context, context.packageName)
-            ?: context.getString(DynamicTile.MUSIC.labelRes)
+            ?: strings.get(DynamicTile.MUSIC.labelRes)
         val postTimeMs = NotificationHeaderResolver.resolvePostTimeMs(0L)
         return IslandEvent(
             id = idGenerator.incrementAndGet(),
             icon = IslandIcon.Vector(DynamicTile.MUSIC.defaultIcon),
             // Track title on the primary line, artist on the secondary line — both from the media
             // session itself, so an unnamed track falls back to "Music" rather than a package id.
-            label = title ?: context.getString(DynamicTile.MUSIC.labelRes),
+            label = title ?: strings.get(DynamicTile.MUSIC.labelRes),
             detail = signal.artist?.takeIf { it.isNotBlank() },
             appName = appName,
             postTimeMs = postTimeMs,
@@ -318,7 +323,7 @@ class IconResolver(private val context: Context) {
         // person avatar reads as "a contact" (the Google-dialer default look) better than a handset.
         val appName = signal.packageName.let { NotificationHeaderResolver.resolveAppName(context, it) }
             ?: NotificationHeaderResolver.resolveAppName(context, context.packageName)
-            ?: context.getString(DynamicTile.PHONE.labelRes)
+            ?: strings.get(DynamicTile.PHONE.labelRes)
         val postTimeMs = NotificationHeaderResolver.resolvePostTimeMs(0L)
         return IslandEvent(
             id = idGenerator.incrementAndGet(),
@@ -384,13 +389,13 @@ class IconResolver(private val context: Context) {
     ): IslandEvent {
         val appName = signal.packageName.let { NotificationHeaderResolver.resolveAppName(context, it) }
             ?: NotificationHeaderResolver.resolveAppName(context, context.packageName)
-            ?: context.getString(DynamicTile.TIMER.labelRes)
+            ?: strings.get(DynamicTile.TIMER.labelRes)
         val postTimeMs = NotificationHeaderResolver.resolvePostTimeMs(0L)
         return IslandEvent(
             id = idGenerator.incrementAndGet(),
             icon = IslandIcon.Vector(DynamicTile.TIMER.defaultIcon),
             label = signal.label?.takeIf { it.isNotBlank() }
-                ?: context.getString(DynamicTile.TIMER.labelRes),
+                ?: strings.get(DynamicTile.TIMER.labelRes),
             appName = appName,
             postTimeMs = postTimeMs,
             accent = Color(DynamicTile.TIMER.accent),
@@ -443,6 +448,7 @@ class IconResolver(private val context: Context) {
         animatedIconEnabled: Map<SystemEventType, Boolean>,
         animatedIconLoop: Map<SystemEventType, Boolean>,
         eventColorOverrides: Map<SystemEventType, CutoutColor>,
+        hotspot: HotspotCard?,
     ): IslandEvent {
         val type = payload.type
         // A user override always wins; otherwise events with an animation (charging / unlock) use it
@@ -475,12 +481,13 @@ class IconResolver(private val context: Context) {
         } else {
             null
         }
-        val statusColor = if (trailingText != null) null else statusDotColorFor(type)
+        val hotspotCard = hotspot.takeIf { type == SystemEventType.HOTSPOT_ENABLED }
+        val statusColor = if (trailingText != null || hotspotCard?.badge != null) null else statusDotColorFor(type)
 
         return IslandEvent(
             id = idGenerator.incrementAndGet(),
             icon = icon,
-            label = payload.title ?: context.getString(type.labelRes),
+            label = payload.title ?: strings.get(type.labelRes),
             detail = payload.subtitle,
             secondaryLines = payload.secondaryLines,
             actionIntentAction = payload.actionIntentAction,
@@ -494,6 +501,7 @@ class IconResolver(private val context: Context) {
             trailingText = trailingText,
             trailingTextColor = trailingTextColor,
             progressData = payload.progress,
+            hotspot = hotspotCard,
         )
     }
 

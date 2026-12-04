@@ -239,6 +239,7 @@ fun MainScreen(viewModel: AppViewModel = viewModel()) {
                             viewModel = viewModel,
                             contentPadding = contentPadding,
                             route = profileRoute,
+                            onOpenChangelog = { profileRoute = ProfileRoute.Changelog },
                             onOpenPermissionDetails = { profileRoute = ProfileRoute.PermissionDetails },
                             onOpenTesting = { profileRoute = ProfileRoute.Testing },
                             onExportSettings = { viewModel.exportSettingsFromUI { s, p -> onSettingsExported(s, p) } },

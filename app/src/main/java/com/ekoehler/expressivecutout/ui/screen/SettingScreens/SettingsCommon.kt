@@ -72,6 +72,7 @@ internal fun AdjustableSlider(
     step: Float,
     onValueChange: (Float) -> Unit,
     onCommit: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Column {
         Row(
@@ -91,6 +92,7 @@ internal fun AdjustableSlider(
             step = step,
             onValueChange = onValueChange,
             onCommit = onCommit,
+            enabled = enabled,
         )
     }
 }
@@ -103,9 +105,11 @@ private fun SliderRow(
     step: Float,
     onValueChange: (Float) -> Unit,
     onCommit: () -> Unit,
+    enabled: Boolean = true,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         FilledTonalIconButton(
+            enabled = enabled,
             onClick = {
                 onValueChange((value - step).coerceIn(valueRange))
                 onCommit()
@@ -118,11 +122,13 @@ private fun SliderRow(
             onValueChange = onValueChange,
             onValueChangeFinished = onCommit,
             valueRange = valueRange,
+            enabled = enabled,
             modifier = Modifier
                 .weight(1f)
                 .padding(horizontal = 6.dp),
         )
         FilledTonalIconButton(
+            enabled = enabled,
             onClick = {
                 onValueChange((value + step).coerceIn(valueRange))
                 onCommit()

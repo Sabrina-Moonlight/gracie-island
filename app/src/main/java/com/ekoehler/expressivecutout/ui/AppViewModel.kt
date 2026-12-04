@@ -34,6 +34,13 @@ import com.ekoehler.expressivecutout.data.CutoutFill
 import com.ekoehler.expressivecutout.data.DynamicRole
 import com.ekoehler.expressivecutout.data.DynamicTilePreferences
 import com.ekoehler.expressivecutout.data.EmptyClickAction
+import com.ekoehler.expressivecutout.data.EmptyPillInfoPreferences
+import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
+import com.ekoehler.expressivecutout.data.InfoSide
+import com.ekoehler.expressivecutout.swe.SweWidget
+import com.ekoehler.expressivecutout.swe.widgets.UnreadWidget
+import com.ekoehler.expressivecutout.system.ShizukuState
+import com.ekoehler.expressivecutout.system.ShizukuStatus
 import com.ekoehler.expressivecutout.data.EventPreferences
 import com.ekoehler.expressivecutout.data.IconPreferences
 import com.ekoehler.expressivecutout.data.IconSource
@@ -60,6 +67,7 @@ import com.ekoehler.expressivecutout.data.PageTransitionStyle
 import com.ekoehler.expressivecutout.data.PinNotificationsMode
 import com.ekoehler.expressivecutout.data.StatusBarHideMode
 import com.ekoehler.expressivecutout.data.StatusBarPreferences
+import com.ekoehler.expressivecutout.data.StatusDotSide
 import com.ekoehler.expressivecutout.data.TimerTilePreferences
 import com.ekoehler.expressivecutout.data.TimerTileSettings
 import com.ekoehler.expressivecutout.data.SatellitePosition
@@ -94,6 +102,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val recentColorPreferences = RecentColorPreferences(application)
     private val statusBarPreferences = StatusBarPreferences(application)
     private val permissionDotPreferences = PermissionDotPreferences(application)
+    private val emptyPillInfoPreferences = EmptyPillInfoPreferences(application)
 
     val customIcons: StateFlow<Map<SystemEventType, IconSource>> =
         preferences.customIcons.stateIn(
@@ -213,6 +222,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = TimerTileSettings(),
         )
 
+    val hotspotCountEnabled: StateFlow<Boolean> =
+        eventPreferences.hotspotCountEnabled.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = false,
+        )
+
+    val hotspotCountStyle: StateFlow<UnreadWidget> =
+        eventPreferences.hotspotCountStyle.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = EventPreferences.DEFAULT_HOTSPOT_STYLE,
+        )
+
+    val hotspotTurnOffColor: StateFlow<CutoutColor?> =
+        eventPreferences.hotspotTurnOffColor.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = null,
+        )
+
+    val shizukuStatus: StateFlow<ShizukuStatus> = ShizukuState.status
+
+    val emptyPillInfo: StateFlow<EmptyPillInfoSettings> =
+        emptyPillInfoPreferences.settings.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = EmptyPillInfoSettings(),
+        )
+
     val layout: StateFlow<IslandLayout> =
         layoutPreferences.layout.stateIn(
             scope = viewModelScope,
@@ -260,6 +299,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         JsonSettings.MUSIC_TILE to musicTilePreferences,
         JsonSettings.PHONE_TILE to phoneTilePreferences,
         JsonSettings.TIMER_TILE to timerTilePreferences,
+        JsonSettings.EMPTY_PILL_INFO to emptyPillInfoPreferences,
         JsonSettings.APPS to appPreferences,
         JsonSettings.RECENT_COLORS to recentColorPreferences,
         JsonSettings.STATUS_BAR to statusBarPreferences,
@@ -353,6 +393,18 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setEventDynamicColorRole(role: DynamicRole) = viewModelScope.launch {
         eventPreferences.setDynamicColorRole(role)
+    }
+
+    fun setHotspotCountEnabled(enabled: Boolean) = viewModelScope.launch {
+        eventPreferences.setHotspotCountEnabled(enabled)
+    }
+
+    fun setHotspotTurnOffColor(color: CutoutColor?) = viewModelScope.launch {
+        eventPreferences.setHotspotTurnOffColor(color)
+    }
+
+    fun setHotspotCountStyle(style: UnreadWidget) = viewModelScope.launch {
+        eventPreferences.setHotspotCountStyle(style)
     }
 
     fun setEventDynamicColorOpacity(opacity: Float) = viewModelScope.launch {
@@ -757,6 +809,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         behaviourPreferences.setShowStatusDot(enabled)
     }
 
+    fun setStatusDotSide(side: StatusDotSide) = viewModelScope.launch {
+        behaviourPreferences.setStatusDotSide(side)
+    }
+
     fun setShowsWhenEmptyImageIcon(uri: String) = viewModelScope.launch {
         behaviourPreferences.setShowsWhenEmptyIcon(IconSource.Image(uri))
     }
@@ -771,6 +827,50 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setShowsWhenEmptyIconColor(color: CutoutColor?) = viewModelScope.launch {
         behaviourPreferences.setShowsWhenEmptyIconColor(color)
+    }
+
+    /** Appends [widget] to the end of [side]'s list on the resting pill. */
+    fun addSweWidget(side: InfoSide, widget: SweWidget) = viewModelScope.launch {
+        emptyPillInfoPreferences.update { it.withSide(side, it.on(side) + widget) }
+    }
+
+    /** Replaces the stored widget that has [widget]'s id with [widget], keeping its side and place. */
+    fun updateSweWidget(widget: SweWidget) = viewModelScope.launch {
+        emptyPillInfoPreferences.update { s ->
+            s.copy(
+                left = s.left.map { if (it.id == widget.id) widget else it },
+                right = s.right.map { if (it.id == widget.id) widget else it },
+            )
+        }
+    }
+
+    /** Moves the widget with [id] by [delta] places within its own side; out-of-range moves do nothing. */
+    fun moveSweWidget(id: String, delta: Int) = viewModelScope.launch {
+        emptyPillInfoPreferences.update { s ->
+            val side = s.sideOf(id) ?: return@update s
+            val list = s.on(side)
+            val from = list.indexOfFirst { it.id == id }
+            val to = from + delta
+            if (to !in list.indices) return@update s
+            s.withSide(side, list.toMutableList().apply { add(to, removeAt(from)) })
+        }
+    }
+
+    /** Moves the widget with [id] to the end of [side]; nothing happens if it is already there. */
+    fun setSweWidgetSide(id: String, side: InfoSide) = viewModelScope.launch {
+        emptyPillInfoPreferences.update { s ->
+            val from = s.sideOf(id) ?: return@update s
+            if (from == side) return@update s
+            val widget = s.on(from).first { it.id == id }
+            s.withSide(from, s.on(from).filterNot { it.id == id }).withSide(side, s.on(side) + widget)
+        }
+    }
+
+    /** Removes the widget with [id] from whichever side holds it. */
+    fun removeSweWidget(id: String) = viewModelScope.launch {
+        emptyPillInfoPreferences.update { s ->
+            s.copy(left = s.left.filterNot { it.id == id }, right = s.right.filterNot { it.id == id })
+        }
     }
 
     fun setShowsWhenEmptyClickAction(action: EmptyClickAction) = viewModelScope.launch {

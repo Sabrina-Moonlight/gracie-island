@@ -189,6 +189,7 @@ import com.ekoehler.expressivecutout.data.ActionButtonAlignment
 import com.ekoehler.expressivecutout.data.ActionButtonAnimation
 import com.ekoehler.expressivecutout.data.ActionButtonStyle
 import com.ekoehler.expressivecutout.data.SentAlignment
+import com.ekoehler.expressivecutout.data.StatusDotSide
 import com.ekoehler.expressivecutout.data.AnimationBounce
 import com.ekoehler.expressivecutout.data.AnimationSpeed
 import com.ekoehler.expressivecutout.data.AnimationStyle
@@ -201,7 +202,10 @@ import com.ekoehler.expressivecutout.data.CALL_MAX_WIDTH_PERCENT
 import com.ekoehler.expressivecutout.data.CALL_MIN_WIDTH_PERCENT
 import com.ekoehler.expressivecutout.data.IslandDimensions
 import com.ekoehler.expressivecutout.data.IslandLayout
+import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
 import com.ekoehler.expressivecutout.data.asCallCutout
+import com.ekoehler.expressivecutout.data.asEmptyInfoCutout
+import com.ekoehler.expressivecutout.data.emptyInfoSideRoomDp
 import com.ekoehler.expressivecutout.data.asSplitCallCutout
 import com.ekoehler.expressivecutout.data.asTinyCutout
 import com.ekoehler.expressivecutout.data.MusicButtonStyle
@@ -210,11 +214,19 @@ import com.ekoehler.expressivecutout.data.PermissionDotColors
 import com.ekoehler.expressivecutout.data.PermissionDotPosition
 import com.ekoehler.expressivecutout.data.SatellitePosition
 import com.ekoehler.expressivecutout.data.ReplyInputStyle
+import com.ekoehler.expressivecutout.events.BatteryStatus
+import com.ekoehler.expressivecutout.events.CellStatus
+import com.ekoehler.expressivecutout.events.WifiStatus
 import com.ekoehler.expressivecutout.service.ProgressData
+import com.ekoehler.expressivecutout.service.UnreadCounts
+import com.ekoehler.expressivecutout.swe.SweData
+import com.ekoehler.expressivecutout.swe.inkOn
+import com.ekoehler.expressivecutout.system.HotspotState
 import com.ekoehler.expressivecutout.system.PermissionUsage
 import com.ekoehler.expressivecutout.ui.components.ROBOTO_FLEX_DEFAULT_WIDTH
 import com.ekoehler.expressivecutout.ui.components.ROBOTO_FLEX_MAX_WIDTH
 import com.ekoehler.expressivecutout.ui.components.WavyProgressBar
+import com.ekoehler.expressivecutout.ui.components.groupedShape
 import com.ekoehler.expressivecutout.ui.components.rememberRobotoFlexFamily
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -504,6 +516,14 @@ fun DynamicIsland(
     showsWhenEmpty: Boolean,
     emptyIcon: IconSource? = null,
     emptyIconColor: CutoutColor? = null,
+    emptyInfo: EmptyPillInfoSettings = EmptyPillInfoSettings(),
+    unreadCounts: UnreadCounts = UnreadCounts(),
+    battery: BatteryStatus? = null,
+    wifi: WifiStatus? = null,
+    cell: CellStatus? = null,
+    hotspot: HotspotState = HotspotState(),
+    canTurnOffHotspot: Boolean = false,
+    onTurnOffHotspot: () -> Unit = {},
     emptyOpensCenter: Boolean = false,
     centerShortcuts: List<CenterShortcut> = emptyList(),
     centerShowLabels: Boolean = true,
@@ -513,6 +533,8 @@ fun DynamicIsland(
     hapticsOnPop: Boolean = false,
     /** Whether system-event pills may draw the radiating status dot on their trailing edge. */
     statusDotEnabled: Boolean = true,
+    /** Which side of the camera hole the status dot sits on. */
+    statusDotSide: StatusDotSide = StatusDotSide.RIGHT,
     permissionDotsEnabled: Boolean = false,
     permissionUsage: PermissionUsage = PermissionUsage(),
     permissionDotPosition: PermissionDotPosition = PermissionDotPosition.RIGHT,
@@ -669,8 +691,36 @@ fun DynamicIsland(
         callSplitContentWidthDp(collapsed.heightDp, density, callLongClock)
     }
 
+    // Widgets on the resting pill widen it to fit them either side of the camera hole. With none
+    // visible the pill stays exactly as the user sized it (and keeps their icon, if any).
+    val emptySweData = SweData(unreadCounts, battery, wifi, cell)
+    val emptyHasItems = emptyPillHasItems(emptyInfo, emptySweData)
+    val emptyDotRoomDp = if (emptyPill && emptyHasItems && permissionDotsEnabled && !isExpanded &&
+        !isCall && !isTiny && !isStickToCamera
+    ) {
+        emptyPillDotRoomDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
+    } else {
+        0f
+    }
+    val emptyDotsLeftDp = if (permissionDotPosition == PermissionDotPosition.LEFT) emptyDotRoomDp else 0f
+    val emptyDotsRightDp = if (permissionDotPosition == PermissionDotPosition.LEFT) 0f else emptyDotRoomDp
+    val emptyPillCutout = remember(
+        collapsed, emptyInfo, unreadCounts, battery != null, wifi != null, cell != null, displayWidthDp,
+        density, cameraRightEdgeDp, isStickToCamera, emptyDotsLeftDp, emptyDotsRightDp,
+    ) {
+        if (isStickToCamera || !emptyHasItems) {
+            collapsed
+        } else {
+            val (left, right) = emptyPillSideWidthsDp(
+                emptyInfo, collapsed.heightDp, density, emptySweData, emptyDotsLeftDp, emptyDotsRightDp,
+                emptyInfoSideRoomDp(displayWidthDp, cameraRightEdgeDp),
+            )
+            collapsed.asEmptyInfoCutout(displayWidthDp, left, right, cameraRightEdgeDp)
+        }
+    }
+
     val dims = when {
-        emptyPill && !isExpanded -> collapsed
+        emptyPill && !isExpanded -> emptyPillCutout
         isTiny -> collapsed.asTinyCutout(displayWidthDp, cameraRightEdgeDp)
         callTwoRow -> expanded
         // A tapped-open connected call takes the full expanded cutout for its controls.
@@ -859,8 +909,11 @@ fun DynamicIsland(
     // The status dot sits on that same trailing edge, so the permission dots must make room for it too.
     val statusDotOnPill = !emptyPill && !isStickToCamera && !isTiny && !isCall && !isExpanded &&
         statusDotEnabled && (event ?: shownEvent)?.statusDotColor != null
+    // Left of the camera the dot sits beside the badge instead, so it no longer needs trailing room.
+    val dotOnLeft = statusDotSide == StatusDotSide.LEFT
+    val statusDotOnTrailing = statusDotOnPill && !dotOnLeft
     val hasTrailingContent = !emptyPill &&
-        ((event ?: shownEvent)?.hasCollapsedTrailingContent() == true || statusDotOnPill)
+        ((event ?: shownEvent)?.hasCollapsedTrailingContent() == true || statusDotOnTrailing)
 
 
     // With a bubble up, the pair shares the normal cutout's width rather than growing past it: the
@@ -889,7 +942,10 @@ fun DynamicIsland(
     // The dots go on the side the user chose, unless that side has less room than the other: then
     // they use the free black space on the other side instead of growing the pill. Only when
     // neither side has room does the pill grow (on both sides, see below).
-    val permissionDotsOnLeft = permissionDotsOnLeftSide(
+    val permissionDotsOnLeft = if (emptyDotRoomDp > 0f) {
+        // Widgets on the resting pill already made room on the configured side.
+        permissionDotPosition == PermissionDotPosition.LEFT
+    } else permissionDotsOnLeftSide(
         configuredLeft = permissionDotPosition == PermissionDotPosition.LEFT,
         usage = permissionUsage,
         heightDp = collapsed.heightDp,
@@ -901,7 +957,7 @@ fun DynamicIsland(
         trailingContentWidthDp = if (emptyPill) {
             0f
         } else {
-            (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotOnPill) ?: 0f
+            (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotOnTrailing) ?: 0f
         },
     )
 
@@ -930,7 +986,7 @@ fun DynamicIsland(
                 pillRightBaseDp,
                 cameraRightEdgeDp,
                 collapsed.heightDp,
-                (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotOnPill) ?: 0f,
+                (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotOnTrailing) ?: 0f,
             ),
         )
     } else {
@@ -942,9 +998,13 @@ fun DynamicIsland(
     // permission dots.
     val pillRightEdgeDp = pillRightBaseDp
     val statusDotGrowthDp = if (statusDotOnPill) {
-        statusDotTrailingGrowthDp(
-            pillLeftEdgeDp, pillRightEdgeDp, cameraRightEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp,
-        )
+        if (dotOnLeft) {
+            statusDotLeadingGrowthDp(pillLeftEdgeDp, cameraLeftEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp)
+        } else {
+            statusDotTrailingGrowthDp(
+                pillLeftEdgeDp, pillRightEdgeDp, cameraRightEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp,
+            )
+        }
     } else {
         0
     }
@@ -988,6 +1048,15 @@ fun DynamicIsland(
         dotStartDp,
         width.value - collapsedTrailingInsetDp - collapsed.heightDp * COLLAPSED_BADGE_INSET_FRACTION -
             statusDotBoxDp(collapsed.heightDp),
+    )
+    // Left of the camera the dot sits between the badge and the hole. The pill grows evenly on both
+    // sides around its centre, so its drawn left edge follows the animated width; the dot stays as
+    // close to the hole as its gap allows while the pill grows.
+    val dotLeadingStartDp = statusDotLeadingStartDp(
+        (pillLeftBaseDp + pillRightBaseDp) / 2f - width.value / 2f,
+        cameraLeftEdgeDp,
+        collapsed.heightDp,
+        collapsedLeadingInsetDp,
     )
     val height by animateDpAsState(targetHeight, heightSpec, label = "islandHeight")
     // Stuck to the camera the permission dots take the very end of the pill (the extreme, like the
@@ -1381,6 +1450,15 @@ fun DynamicIsland(
                                         onCenterShortcut(shortcut)
                                     },
                                 )
+                            } else if (!isStickToCamera && emptyHasItems) {
+                                EmptyPillInfoContent(
+                                    emptyInfo,
+                                    collapsed.heightDp,
+                                    emptySweData,
+                                    emptyDotsLeftDp,
+                                    emptyDotsRightDp,
+                                    sideRoomDp = emptyInfoSideRoomDp(displayWidthDp, cameraRightEdgeDp),
+                                )
                             } else if (emptyIcon != null) {
                                 EmptyPillContent(
                                     icon = emptyIcon,
@@ -1427,6 +1505,9 @@ fun DynamicIsland(
                                         expandProgress = expandProgress,
                                         topMarginDp = expanded.topMarginDp,
                                         statusDotEnabled = statusDotEnabled,
+                                        hotspot = hotspot,
+                                        canTurnOffHotspot = canTurnOffHotspot,
+                                        onTurnOffHotspot = onTurnOffHotspot,
                                         replyingTo = replyingTo,
                                         replySent = confirmingSent,
                                         progressData = e.progressData,
@@ -1455,9 +1536,10 @@ fun DynamicIsland(
                                         isStickToCamera = isStickToCamera,
                                         trailingInsetDp = collapsedTrailingInsetDp,
                                         stickButtonTopInsetDp = stickDotsRoomDp.value.toInt(),
-                                        statusDotStartDp = dotTrailingStartDp,
+                                        statusDotStartDp = if (dotOnLeft) dotLeadingStartDp else dotTrailingStartDp,
                                         iconPop = iconPop,
                                         statusDotEnabled = statusDotEnabled,
+                                        hotspot = hotspot,
                                     )
                                 }
                             }
@@ -2231,6 +2313,47 @@ internal fun statusDotStartDp(
 }
 
 /**
+ * How far the collapsed pill has to grow on its leading edge so the status dot fits between the
+ * badge and the camera hole, with [STATUS_DOT_CAMERA_GAP_DP] to spare. Zero when it already fits, or
+ * when the device reports no cutout. The pill grows evenly on both sides, so the caller doubles it.
+ *
+ * Shared by [DynamicIsland]'s drawing and the overlay's window sizing.
+ *
+ * @param pillLeftEdgeDp the pill's leading edge before the dot's growth, from the screen's horizontal centre.
+ * @param cameraLeftEdgeDp the camera's left edge, from the same centre.
+ * @param leadingInsetDp room already taken beside the badge, see [statusDotMinStartDp].
+ */
+internal fun statusDotLeadingGrowthDp(
+    pillLeftEdgeDp: Float,
+    cameraLeftEdgeDp: Float?,
+    heightDp: Int,
+    leadingInsetDp: Int,
+): Int {
+    if (cameraLeftEdgeDp == null) return 0
+    val dotEnd = pillLeftEdgeDp + statusDotMinStartDp(heightDp, leadingInsetDp) + statusDotBoxDp(heightDp)
+    return kotlin.math.ceil(dotEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP)).coerceAtLeast(0f).toInt()
+}
+
+/**
+ * Where the status dot's box starts from the pill's leading edge when it sits left of the camera:
+ * flush against the hole's gap, and never closer to the badge than [statusDotMinStartDp]. Without a
+ * known camera it stays just past the badge.
+ */
+internal fun statusDotLeadingStartDp(
+    pillLeftEdgeDp: Float,
+    cameraLeftEdgeDp: Float?,
+    heightDp: Int,
+    leadingInsetDp: Int,
+): Float {
+    val minStart = statusDotMinStartDp(heightDp, leadingInsetDp)
+    if (cameraLeftEdgeDp == null) return minStart
+    return maxOf(
+        minStart,
+        cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP - statusDotBoxDp(heightDp) - pillLeftEdgeDp,
+    )
+}
+
+/**
  * How far the collapsed pill has to grow on its trailing edge so the status dot fits past the
  * camera hole, with the same room the badge has on the other side. Zero when it already fits, or
  * when the device reports no cutout.
@@ -2489,6 +2612,7 @@ private fun CollapsedContent(
     statusDotStartDp: Float? = null,
     iconPop: Animatable<Float, AnimationVector1D>? = null,
     statusDotEnabled: Boolean = true,
+    hotspot: HotspotState = HotspotState(),
 ) {
     // The music tile's single transport button, opposite its cover. Never on the stuck-to-camera
     // pill (barely wider than the badge) nor beside the tiny player, which has no room for it.
@@ -2581,6 +2705,20 @@ private fun CollapsedContent(
                         .align(Alignment.CenterEnd)
                         .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
                 )
+            }
+        }
+        // Connected-device count (hotspot)
+        if (event.timer == null && event.progressData == null && rightButton == null && !isStickToCamera) {
+            val badge = event.hotspot?.badge
+            val count = hotspot.count
+            if (badge != null && count != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
+                ) {
+                    badge.DrawCount(count, heightDp, showZero = true)
+                }
             }
         }
         // Radiating status dot, just past the camera
@@ -3368,6 +3506,9 @@ private fun ExpandedContent(
     expandProgress: Float = 1f,
     topMarginDp: Int = IslandDimensions.DEFAULT_TOP_MARGIN_DP,
     statusDotEnabled: Boolean = true,
+    hotspot: HotspotState = HotspotState(),
+    canTurnOffHotspot: Boolean = false,
+    onTurnOffHotspot: () -> Unit = {},
     replyingTo: IslandAction?,
     replySent: Boolean,
     progressData: ProgressData? = null,
@@ -3406,6 +3547,8 @@ private fun ExpandedContent(
         return
     }
     val density = LocalDensity.current
+    val hotspotCard = event.hotspot
+    val ssidTitle = hotspotCard != null && hotspot.ssid != null
     val relativeTime = rememberRelativeTime(event.postTimeMs)
     val eventColor = event.primaryColor()
     val headerText = notificationHeaderText(
@@ -3509,14 +3652,14 @@ private fun ExpandedContent(
                         )
                     }
                     Text(
-                        text = event.label,
+                        text = if (ssidTitle) hotspot.ssid.orEmpty() else event.label,
                         color = appearance.titleColor?.resolve(eventColor, eventColor) ?: LocalContentColor.current,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    event.detail?.let { detail ->
+                    event.detail?.takeIf { !ssidTitle }?.let { detail ->
                         Text(
                             text = detail,
                             color = LocalContentColor.current.copy(alpha = 0.70f),
@@ -3584,6 +3727,50 @@ private fun ExpandedContent(
                 }
             }
 
+            if (hotspotCard != null) {
+                // Connected devices
+                if (hotspot.clients.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    hotspot.clients.forEachIndexed { index, mac ->
+                        Text(
+                            text = mac,
+                            color = LocalContentColor.current,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    groupedShape(isFirst = index == 0, isLast = index == hotspot.clients.lastIndex),
+                                )
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                        )
+                    }
+                }
+
+                // Turn off button
+                if (canTurnOffHotspot) {
+                    val turnOffFill = hotspotCard.turnOffColor?.resolve() ?: event.effectiveTint()
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .height(appearance.actionButtonHeightDp.dp)
+                                .clip(actionChipShape(appearance.actionButtonStyle))
+                                .background(turnOffFill)
+                                .clickable(onClick = onTurnOffHotspot)
+                                .padding(horizontal = 18.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.hotspot_turn_off),
+                                color = inkOn(turnOffFill),
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            }
+
             // Fall back to the notification's own accent / a neutral tint when unset.
             val sendColor = appearance.sendButtonColor?.resolve() ?: event.accent
             when {
@@ -3622,6 +3809,17 @@ private fun ExpandedContent(
         }
     }
 }
+
+/** The corner shape every expanded action button shares: rounded square for Material You, a pill otherwise. */
+private fun actionChipShape(style: ActionButtonStyle): Shape = when (style) {
+    ActionButtonStyle.MATERIAL_YOU -> RoundedCornerShape(16.dp)
+    else -> CircleShape
+}
+
+/** The tint the event's icon and accents resolve to: per-event override, then theme role, then the event's own accent. */
+@Composable
+private fun IslandEvent.effectiveTint(): Color =
+    colorOverride?.resolve() ?: if (useThemeColor) MaterialTheme.colorScheme.forRole(themeColorRole) else accent
 
 /**
  * A single action chip. [style] selects between the Material 3 Expressive and Material You looks;

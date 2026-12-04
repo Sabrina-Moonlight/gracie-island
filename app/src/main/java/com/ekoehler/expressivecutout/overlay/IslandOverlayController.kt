@@ -23,6 +23,7 @@ import android.view.Surface
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.getValue
@@ -61,13 +62,22 @@ import com.ekoehler.expressivecutout.data.EmptyClickAction
 import com.ekoehler.expressivecutout.data.GlobalAction
 import com.ekoehler.expressivecutout.data.HorizontalCutoutMode
 import com.ekoehler.expressivecutout.data.SatellitePosition
+import com.ekoehler.expressivecutout.data.StatusDotSide
 import com.ekoehler.expressivecutout.data.CutoutColor
 import com.ekoehler.expressivecutout.data.DynamicRole
 import com.ekoehler.expressivecutout.data.DynamicTilePreferences
 import com.ekoehler.expressivecutout.data.EventPreferences
 import com.ekoehler.expressivecutout.data.IconPreferences
 import com.ekoehler.expressivecutout.data.IconSource
+import com.ekoehler.expressivecutout.data.EmptyPillInfoPreferences
+import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
 import com.ekoehler.expressivecutout.data.IslandDimensions
+import com.ekoehler.expressivecutout.data.asEmptyInfoCutout
+import com.ekoehler.expressivecutout.data.emptyInfoSideRoomDp
+import com.ekoehler.expressivecutout.events.BatteryBus
+import com.ekoehler.expressivecutout.events.CellBus
+import com.ekoehler.expressivecutout.events.WifiBus
+import com.ekoehler.expressivecutout.swe.SweData
 import com.ekoehler.expressivecutout.data.IslandLayout
 import com.ekoehler.expressivecutout.data.bottomEarDp
 import com.ekoehler.expressivecutout.data.notchOverhangDp
@@ -85,7 +95,12 @@ import com.ekoehler.expressivecutout.data.PhoneTileSettings
 import com.ekoehler.expressivecutout.data.TimerTilePreferences
 import com.ekoehler.expressivecutout.data.TimerTileSettings
 import com.ekoehler.expressivecutout.service.CutoutNotificationListenerService
+import com.ekoehler.expressivecutout.system.HotspotClients
+import com.ekoehler.expressivecutout.system.LocalizedOverlayContent
+import com.ekoehler.expressivecutout.system.LocalizedStrings
 import com.ekoehler.expressivecutout.system.PermissionUsageMonitor
+import com.ekoehler.expressivecutout.system.ShizukuState
+import com.ekoehler.expressivecutout.system.ShizukuStatus
 import com.ekoehler.expressivecutout.ui.theme.ExpressiveCutoutTheme
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -98,6 +113,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.lang.reflect.Proxy
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -126,6 +142,7 @@ class IslandOverlayController(private val context: Context) {
     private val keyguardManager = context.getSystemService<KeyguardManager>()
     private val lifecycleOwner = OverlayLifecycleOwner()
     private val resolver = IconResolver(context)
+    private val strings = LocalizedStrings(context)
     private val iconPreferences = IconPreferences(context)
     private val layoutPreferences = LayoutPreferences(context)
     private val behaviourPreferences = BehaviourPreferences(context)
@@ -137,6 +154,7 @@ class IslandOverlayController(private val context: Context) {
     private val timerTilePreferences = TimerTilePreferences(context)
     private val appPreferences = AppPreferences(context)
     private val permissionDotPreferences = PermissionDotPreferences(context)
+    private val emptyPillInfoPreferences = EmptyPillInfoPreferences(context)
     private val density = context.resources.displayMetrics.density
 
     /**
@@ -248,6 +266,8 @@ class IslandOverlayController(private val context: Context) {
      * draw comes from [PermissionUsageMonitor] instead; the enabled flag is mirrored separately so
      * the island can keep the (empty) dot row mounted and let each dot animate itself.
      */
+    /** The resting pill's clock / unread / battery settings; read by the composition and the touch region alike. */
+    private val emptyInfoState = MutableStateFlow(EmptyPillInfoSettings())
     private val permissionDotEnabledState = MutableStateFlow(false)
     private val permissionDotPositionState = MutableStateFlow(PermissionDotPosition.RIGHT)
     private val permissionDotColorsState = MutableStateFlow(PermissionDotColors())
@@ -259,6 +279,9 @@ class IslandOverlayController(private val context: Context) {
     private var eventAnimatedIcons: Map<SystemEventType, Boolean> = emptyMap()
     private var eventAnimatedIconLoops: Map<SystemEventType, Boolean> = emptyMap()
     private var eventColors: Map<SystemEventType, CutoutColor> = emptyMap()
+
+    /** Hotspot card options (count style, Turn-off colour) handed to every resolved event. */
+    private var hotspotCard: HotspotCard? = null
     /**
      * The system event currently on the pill, so its auto-dismiss uses that event's own duration
      * override (null while a notification or live tile is showing → the global normal duration).
@@ -342,9 +365,9 @@ class IslandOverlayController(private val context: Context) {
         IslandEvent(
             id = -1L,
             icon = IslandIcon.Vector(Icons.Rounded.Tune),
-            label = context.getString(R.string.preview_label),
-            detail = context.getString(R.string.preview_detail),
-            appName = context.getString(R.string.app_name),
+            label = strings.get(R.string.preview_label),
+            detail = strings.get(R.string.preview_detail),
+            appName = strings.get(R.string.app_name),
             postTimeMs = System.currentTimeMillis(),
             accent = Color(0xFF60A5FA),
             appColor = Color(0xFF60A5FA),
@@ -396,12 +419,15 @@ class IslandOverlayController(private val context: Context) {
         observeEventPersistent()
         observeEventAnimatedIcons()
         observeEventColors()
+        observeHotspotCard()
+        HotspotClients.start(scope)
         observeEventDynamicColor()
         observeEventDynamicColorRole()
         observeEventDynamicColorOpacity()
         observeTilePreferences()
         observeAppPreferences()
         observePermissionDotSettings()
+        observeEmptyPillInfo()
         observeMusicSettings()
         observePhoneSettings()
         observeTimerSettings()
@@ -434,6 +460,7 @@ class IslandOverlayController(private val context: Context) {
         runCatching { context.unregisterReceiver(lockReceiver) }
         removeOverlay()
         lifecycleOwner.onDestroy()
+        HotspotClients.stop()
         scope.cancel()
     }
 
@@ -514,6 +541,7 @@ class IslandOverlayController(private val context: Context) {
             animatedIconEnabled = eventAnimatedIcons,
             animatedIconLoop = eventAnimatedIconLoops,
             eventColorOverrides = eventColors,
+            hotspot = hotspotCard,
             appearance = appearanceState.value,
         ).copy(initiallyExpanded = false, normalOnly = false)
         isDeviceLocked = true
@@ -729,6 +757,13 @@ class IslandOverlayController(private val context: Context) {
                 val rotation by rotationState.collectAsStateWithLifecycle()
                 val snapGeometry by rotationSnapState.collectAsStateWithLifecycle()
                 val permissionUsage by PermissionUsageMonitor.usage.collectAsStateWithLifecycle()
+                val emptyInfo by emptyInfoState.collectAsStateWithLifecycle()
+                val unreadCounts by CutoutNotificationListenerService.unreadCounts.collectAsStateWithLifecycle()
+                val battery by BatteryBus.status.collectAsStateWithLifecycle()
+                val wifi by WifiBus.status.collectAsStateWithLifecycle()
+                val cell by CellBus.status.collectAsStateWithLifecycle()
+                val hotspot by HotspotClients.state.collectAsStateWithLifecycle()
+                val shizukuStatus by ShizukuState.status.collectAsStateWithLifecycle()
                 val permissionDotsEnabled by permissionDotEnabledState.collectAsStateWithLifecycle()
                 val permissionDotPosition by permissionDotPositionState.collectAsStateWithLifecycle()
                 val permissionDotColors by permissionDotColorsState.collectAsStateWithLifecycle()
@@ -754,75 +789,86 @@ class IslandOverlayController(private val context: Context) {
                 // (the real camera side), not the edge the rotation value suggests.
                 val rot270 = if (isStickToCamera) cameraOnRight else rotation == Surface.ROTATION_270
 
-                ExpressiveCutoutTheme {
-                    DynamicIsland(
-                        event = event,
-                        collapsed = layout.collapsed,
-                        expanded = layout.expanded,
-                        displayWidthDp = widthDp,
-                        displayWidthExactDp = exactWidthDp,
-                        cameraRightEdgeDp = cameraRightDp,
-                        cameraLeftEdgeDp = cameraLeftDp,
-                        forcedExpanded = effectiveForced,
-                        collapseTrigger = collapse,
-                        isStickToCamera = isStickToCamera,
-                        isRotation270 = rot270,
-                        snapGeometry = snapGeometry,
-                        offsetYDp = layout.collapsed.offsetYDp,
-                        animationStyle = behaviour.animationStyle,
-                        animationSpeed = behaviour.animationSpeed,
-                        animationBounce = behaviour.animationBounce,
-                        animationDurationMs = behaviour.animationDurationMs,
-                        autoCollapse = behaviour.expandedAutoCollapse,
-                        autoCollapseMs = behaviour.expandedCollapseSeconds * 1_000L,
-                        appearance = appearance,
-                        showActions = behaviour.showActionButtons,
-                        normalTap = behaviour.normalTap,
-                        normalSwipeUp = behaviour.normalSwipeUp,
-                        expandedTap = behaviour.expandedTap,
-                        expandedSwipeUp = behaviour.expandedSwipeUp,
-                        expandedSwipeDown = behaviour.expandedSwipeDown,
-                        normalSwipeLeft = behaviour.normalSwipeLeft,
-                        normalSwipeRight = behaviour.normalSwipeRight,
-                        expandedSwipeLeft = behaviour.expandedSwipeLeft,
-                        expandedSwipeRight = behaviour.expandedSwipeRight,
-                        showsWhenEmpty = behaviour.showsWhenEmpty && behaviour.cutoutEnabled,
-                        emptyIcon = behaviour.showsWhenEmptyIcon.takeIf { behaviour.showsWhenEmptyShowIcon },
-                        emptyIconColor = behaviour.showsWhenEmptyIconColor,
-                        emptyOpensCenter = behaviour.showsWhenEmptyClickAction == EmptyClickAction.OPEN_CENTER,
-                        centerShortcuts = behaviour.centerShortcuts,
-                        centerShowLabels = behaviour.centerShowLabels,
-                        centerFillContainers = behaviour.centerFillContainers,
-                        centerThemedIcons = behaviour.centerThemedIcons,
-                        actionButtonAnimation = behaviour.actionButtonAnimation,
-                        vibrateOnTap = behaviour.vibrateOnTap,
-                        hapticsOnPop = behaviour.hapticsOnPop,
-                        statusDotEnabled = behaviour.showStatusDot,
-                        permissionDotsEnabled = permissionDotsEnabled || permissionDotPreview,
-                        permissionUsage = permissionUsage,
-                        permissionDotPosition = permissionDotPosition,
-                        permissionDotColors = permissionDotColors,
-                        permissionDotsVertical = permissionDotVertical,
-                        satellite = satellite,
-                        satellitePosition = behaviour.satellitePosition,
-                        cameraOnRight = cameraOnRight,
-                        onSwipeToCamera = if (orientation == Configuration.ORIENTATION_LANDSCAPE &&
-                            (behaviour.horizontalCutoutMode == HorizontalCutoutMode.CENTER ||
-                                behaviour.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY)
-                        ) ::onSwipeToCamera else null,
-                        onSwipeToCenter = if (isStickToCamera) ::onSwipeToCenter else null,
-                        onSatelliteClick = ::onSatellitePromote,
-                        onEmptyClick = ::onEmptyClick,
-                        onCenterShortcut = ::onCenterShortcut,
-                        onExpandedChange = ::onExpandedChanged,
-                        onActivate = ::onActivate,
-                        onOpenCall = ::onOpenCall,
-                        onAction = ::onAction,
-                        onReply = ::onReply,
-                        onReplyActiveChange = ::onReplyActive,
-                        onDismiss = ::onDismiss,
-                        onPinToggle = ::onPinToggle,
-                    )
+                LocalizedOverlayContent {
+                    ExpressiveCutoutTheme {
+                        DynamicIsland(
+                            event = event,
+                            collapsed = layout.collapsed,
+                            expanded = layout.expanded,
+                            displayWidthDp = widthDp,
+                            displayWidthExactDp = exactWidthDp,
+                            cameraRightEdgeDp = cameraRightDp,
+                            cameraLeftEdgeDp = cameraLeftDp,
+                            forcedExpanded = effectiveForced,
+                            collapseTrigger = collapse,
+                            isStickToCamera = isStickToCamera,
+                            isRotation270 = rot270,
+                            snapGeometry = snapGeometry,
+                            offsetYDp = layout.collapsed.offsetYDp,
+                            animationStyle = behaviour.animationStyle,
+                            animationSpeed = behaviour.animationSpeed,
+                            animationBounce = behaviour.animationBounce,
+                            animationDurationMs = behaviour.animationDurationMs,
+                            autoCollapse = behaviour.expandedAutoCollapse,
+                            autoCollapseMs = behaviour.expandedCollapseSeconds * 1_000L,
+                            appearance = appearance,
+                            showActions = behaviour.showActionButtons,
+                            normalTap = behaviour.normalTap,
+                            normalSwipeUp = behaviour.normalSwipeUp,
+                            expandedTap = behaviour.expandedTap,
+                            expandedSwipeUp = behaviour.expandedSwipeUp,
+                            expandedSwipeDown = behaviour.expandedSwipeDown,
+                            normalSwipeLeft = behaviour.normalSwipeLeft,
+                            normalSwipeRight = behaviour.normalSwipeRight,
+                            expandedSwipeLeft = behaviour.expandedSwipeLeft,
+                            expandedSwipeRight = behaviour.expandedSwipeRight,
+                            showsWhenEmpty = behaviour.showsWhenEmpty && behaviour.cutoutEnabled,
+                            emptyIcon = behaviour.showsWhenEmptyIcon.takeIf { behaviour.showsWhenEmptyShowIcon },
+                            emptyIconColor = behaviour.showsWhenEmptyIconColor,
+                            emptyInfo = emptyInfo,
+                            unreadCounts = unreadCounts,
+                            battery = battery,
+                            wifi = wifi,
+                            cell = cell,
+                            hotspot = hotspot,
+                            canTurnOffHotspot = shizukuStatus == ShizukuStatus.READY,
+                            onTurnOffHotspot = ::onTurnOffHotspot,
+                            emptyOpensCenter = behaviour.showsWhenEmptyClickAction == EmptyClickAction.OPEN_CENTER,
+                            centerShortcuts = behaviour.centerShortcuts,
+                            centerShowLabels = behaviour.centerShowLabels,
+                            centerFillContainers = behaviour.centerFillContainers,
+                            centerThemedIcons = behaviour.centerThemedIcons,
+                            actionButtonAnimation = behaviour.actionButtonAnimation,
+                            vibrateOnTap = behaviour.vibrateOnTap,
+                            hapticsOnPop = behaviour.hapticsOnPop,
+                            statusDotEnabled = behaviour.showStatusDot,
+                            statusDotSide = behaviour.statusDotSide,
+                            permissionDotsEnabled = permissionDotsEnabled || permissionDotPreview,
+                            permissionUsage = permissionUsage,
+                            permissionDotPosition = permissionDotPosition,
+                            permissionDotColors = permissionDotColors,
+                            permissionDotsVertical = permissionDotVertical,
+                            satellite = satellite,
+                            satellitePosition = behaviour.satellitePosition,
+                            cameraOnRight = cameraOnRight,
+                            onSwipeToCamera = if (orientation == Configuration.ORIENTATION_LANDSCAPE &&
+                                (behaviour.horizontalCutoutMode == HorizontalCutoutMode.CENTER ||
+                                    behaviour.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY)
+                            ) ::onSwipeToCamera else null,
+                            onSwipeToCenter = if (isStickToCamera) ::onSwipeToCenter else null,
+                            onSatelliteClick = ::onSatellitePromote,
+                            onEmptyClick = ::onEmptyClick,
+                            onCenterShortcut = ::onCenterShortcut,
+                            onExpandedChange = ::onExpandedChanged,
+                            onActivate = ::onActivate,
+                            onOpenCall = ::onOpenCall,
+                            onAction = ::onAction,
+                            onReply = ::onReply,
+                            onReplyActiveChange = ::onReplyActive,
+                            onDismiss = ::onDismiss,
+                            onPinToggle = ::onPinToggle,
+                        )
+                    }
                 }
             }
         }
@@ -971,6 +1017,29 @@ class IslandOverlayController(private val context: Context) {
         scope.launch { eventPreferences.animatedIconLoops.collect { eventAnimatedIconLoops = it } }
     }
 
+    /** Stops the hotspot through Shizuku, off the main thread because it is a blocking binder call. */
+    private fun onTurnOffHotspot() {
+        scope.launch(Dispatchers.IO) {
+            if (!HotspotClients.stopHotspot()) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, strings.get(R.string.hotspot_turn_off_failed), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    /** Mirrors the hotspot count and Turn-off colour options into [hotspotCard] and tells [HotspotClients] whether to poll. */
+    private fun observeHotspotCard() = scope.launch {
+        combine(
+            eventPreferences.hotspotCountEnabled,
+            eventPreferences.hotspotCountStyle,
+            eventPreferences.hotspotTurnOffColor,
+        ) { enabled, style, color ->
+            HotspotClients.setEnabled(enabled)
+            HotspotCard(style.takeIf { enabled }, color)
+        }.collect { hotspotCard = it }
+    }
+
     /** Mirrors the per-event colour overrides into [eventColors]. */
     private fun observeEventColors() = scope.launch {
         eventPreferences.colors.collect { eventColors = it }
@@ -1006,6 +1075,64 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /** Mirrors the permission-dot switch, its placement and each dot's colour into their states. */
+    /**
+     * Mirrors the resting pill's info settings into [emptyInfoState], and keeps the window and touch
+     * region in step with the unread count and battery / Wi-Fi presence, which all change the pill's width.
+     */
+    private fun observeEmptyPillInfo() {
+        scope.launch {
+            emptyPillInfoPreferences.settings.collect {
+                emptyInfoState.value = it
+                syncWindowSize()
+            }
+        }
+        scope.launch {
+            combine(
+                CutoutNotificationListenerService.unreadCounts,
+                BatteryBus.status.map { it != null },
+                WifiBus.status.map { it != null },
+                CellBus.status.map { it != null },
+            ) { it.toList() }
+                .distinctUntilChanged()
+                .collect { syncWindowSize() }
+        }
+    }
+
+    /**
+     * The resting pill's cutout: the collapsed one widened to hold the clock, unread count and battery
+     * on either side of the camera. Mirrors [DynamicIsland] so the touchable region matches the drawing;
+     * with nothing to show it is the collapsed cutout, untouched.
+     */
+    private fun emptyPillCutout(collapsed: IslandDimensions): IslandDimensions {
+        val info = emptyInfoState.value
+        val sweData = SweData(
+            CutoutNotificationListenerService.unreadCounts.value,
+            BatteryBus.status.value,
+            WifiBus.status.value,
+            CellBus.status.value,
+        )
+        if (!emptyPillHasItems(info, sweData)) return collapsed
+        val dotsEnabled = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
+        val dotRoomDp = if (dotsEnabled) {
+            emptyPillDotRoomDp(PermissionUsageMonitor.usage.value, collapsed.heightDp, permissionDotVerticalState.value)
+        } else {
+            0f
+        }
+        val onLeft = permissionDotPositionState.value == PermissionDotPosition.LEFT
+        val dotsLeftDp = if (onLeft) dotRoomDp else 0f
+        val dotsRightDp = if (onLeft) 0f else dotRoomDp
+        val (left, right) = emptyPillSideWidthsDp(
+            info,
+            collapsed.heightDp,
+            density,
+            sweData,
+            dotsLeftDp,
+            dotsRightDp,
+            emptyInfoSideRoomDp(displayWidthDp.value, cameraRightEdgeDp.value),
+        )
+        return collapsed.asEmptyInfoCutout(displayWidthDp.value, left, right, cameraRightEdgeDp.value)
+    }
+
     private fun observePermissionDotSettings() {
         scope.launch { permissionDotPreferences.enabled.collect { permissionDotEnabledState.value = it } }
         scope.launch { permissionDotPreferences.position.collect { permissionDotPositionState.value = it } }
@@ -1059,6 +1186,7 @@ class IslandOverlayController(private val context: Context) {
             animatedIconEnabled = eventAnimatedIcons,
             animatedIconLoop = eventAnimatedIconLoops,
             eventColorOverrides = eventColors,
+            hotspot = hotspotCard,
             appearance = appearanceState.value,
         ).copy(
             initiallyExpanded = previous.initiallyExpanded,
@@ -1255,7 +1383,7 @@ class IslandOverlayController(private val context: Context) {
                 currentEvent.value = currentEvent.value?.copy(
                     actions = resolver.timerActions(timer.actions),
                     label = timer.label?.takeIf { it.isNotBlank() }
-                        ?: context.getString(DynamicTile.TIMER.labelRes),
+                        ?: strings.get(DynamicTile.TIMER.labelRes),
                 )
                 lastTimerEvent = currentEvent.value
             }
@@ -1728,7 +1856,8 @@ class IslandOverlayController(private val context: Context) {
         // Dots seated on the left (see [dotsOnLeftNow]) grow the pill through the camera rule instead.
         if (dotsOnLeftNow(statusDotShown)) return 0
         // With nothing on the trailing edge the dots fit as they are, unless the camera is in the way.
-        if (!event.hasCollapsedTrailingContent() && !statusDotShown && cameraRightEdgeDp.value == null) return 0
+        val statusDotTrailing = statusDotOnTrailingEdge(statusDotShown)
+        if (!event.hasCollapsedTrailingContent() && !statusDotTrailing && cameraRightEdgeDp.value == null) return 0
         val collapsed = layoutState.value.collapsed
         val roomDp = permissionDotTrailingInsetDp(
             PermissionUsageMonitor.usage.value,
@@ -1749,7 +1878,7 @@ class IslandOverlayController(private val context: Context) {
             pillRightDp,
             cameraRightEdgeDp.value,
             collapsed.heightDp,
-            event.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotShown),
+            event.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotTrailing),
         )
         return permissionDotTrailingGrowthDp(roomDp, spareDp)
     }
@@ -1788,10 +1917,17 @@ class IslandOverlayController(private val context: Context) {
         }
         val pillRightDp = pillLeftBaseDp +
             (displayWidthExactDp.value * collapsed.widthPercent / 100f - splitDp)
+        if (behaviourState.value.statusDotSide == StatusDotSide.LEFT) {
+            return statusDotLeadingGrowthDp(pillLeftDp, cameraLeftEdgeDp.value, collapsed.heightDp, leftDotsDp)
+        }
         return statusDotTrailingGrowthDp(
             pillLeftDp, pillRightDp, cameraRightEdgeDp.value, collapsed.heightDp, leftDotsDp,
         )
     }
+
+    /** Whether a shown status dot sits on the pill's trailing edge (right of the camera) and so needs room there. */
+    private fun statusDotOnTrailingEdge(statusDotShown: Boolean): Boolean =
+        statusDotShown && behaviourState.value.statusDotSide == StatusDotSide.RIGHT
 
     /**
      * How much wider the collapsed pill is drawn on EACH side so its trailing text (the battery
@@ -1875,7 +2011,10 @@ class IslandOverlayController(private val context: Context) {
             cameraLeftEdgeDp = cameraLeftEdgeDp.value,
             cameraRightEdgeDp = cameraRightEdgeDp.value,
             trailingContentWidthDp =
-                currentEvent.value?.collapsedTrailingContentWidthDp(collapsed.heightDp, statusDotShown) ?: 0f,
+                currentEvent.value?.collapsedTrailingContentWidthDp(
+                    collapsed.heightDp,
+                    statusDotOnTrailingEdge(statusDotShown),
+                ) ?: 0f,
         )
     }
 
@@ -2193,6 +2332,10 @@ class IslandOverlayController(private val context: Context) {
                     )
                 }
             }
+            event == null && behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled &&
+                !(orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
+                    behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA) ->
+                emptyPillCutout(layout.collapsed)
             else -> layout.collapsed
         }
     }
@@ -2423,6 +2566,7 @@ class IslandOverlayController(private val context: Context) {
                 animatedIconEnabled = eventAnimatedIcons,
                 animatedIconLoop = eventAnimatedIconLoops,
                 eventColorOverrides = eventColors,
+                hotspot = hotspotCard,
                 appearance = appearanceState.value,
             ).copy(
                 initiallyExpanded = autoExpand,

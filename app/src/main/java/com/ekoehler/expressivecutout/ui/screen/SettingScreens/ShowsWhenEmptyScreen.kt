@@ -90,6 +90,8 @@ internal fun ShowsWhenEmptyScreen(
     val source = behaviour.showsWhenEmptyIcon
     val containerColor = behaviour.showsWhenEmptyIconColor
     val clickAction = behaviour.showsWhenEmptyClickAction
+    val info by viewModel.emptyPillInfo.collectAsStateWithLifecycle()
+    val layout by viewModel.layout.collectAsStateWithLifecycle()
     val clickPackage = behaviour.showsWhenEmptyClickPackage
 
     var showIconSheet by remember { mutableStateOf(false) }
@@ -118,6 +120,14 @@ internal fun ShowsWhenEmptyScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         PageTitle(text = stringResource(R.string.behaviour_empty_pill))
+
+        // Preview: the resting pill with its widgets, as it shows on the real screen.
+        SwePreviewCard(
+            settings = info,
+            collapsed = layout.collapsed,
+            mode = if (behaviour.showsWhenEmpty) SwePreviewMode.PILL else SwePreviewMode.DOT,
+            hiddenWidthPercent = layout.collapsed.widthPercent,
+        )
 
         SettingsToggleCard(
             shape = RoundedCornerShape(32.dp),
@@ -164,6 +174,16 @@ internal fun ShowsWhenEmptyScreen(
                 )
             }
         }
+
+        // Clock, unread count, battery, Wi-Fi... on either side of the camera hole.
+        SweWidgetEditor(
+            settings = info,
+            onAdd = viewModel::addSweWidget,
+            onUpdate = viewModel::updateSweWidget,
+            onMove = viewModel::moveSweWidget,
+            onSetSide = viewModel::setSweWidgetSide,
+            onRemove = viewModel::removeSweWidget,
+        )
 
         // What tapping the resting pill does: nothing, open an app, or expand the shortcut center.
         Card(
