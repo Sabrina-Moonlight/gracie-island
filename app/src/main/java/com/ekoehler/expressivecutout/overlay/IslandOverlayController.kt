@@ -9,14 +9,20 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.hardware.display.DisplayManager
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Region
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.telecom.TelecomManager
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -139,6 +145,7 @@ class IslandOverlayController(private val context: Context) {
 
     private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
     private val windowManager = requireNotNull(context.getSystemService<WindowManager>())
+    private val displayManager = context.getSystemService<DisplayManager>()
     private val keyguardManager = context.getSystemService<KeyguardManager>()
     private val lifecycleOwner = OverlayLifecycleOwner()
     private val resolver = IconResolver(context)
@@ -205,6 +212,29 @@ class IslandOverlayController(private val context: Context) {
      */
     private var currentRotation: Int = currentDisplayRotation()
     private val rotationState = MutableStateFlow(currentRotation)
+
+    /** Rotation, size and camera cutout of the display, all read at the same moment from the same source. */
+    private data class DisplayGeometry(
+        val rotation: Int,
+        val widthPx: Int,
+        val heightPx: Int,
+        val cutout: RectF?,
+    )
+
+    /** The last display geometry the island was placed for; a display event that changes nothing is ignored. */
+    private var lastGeometry: DisplayGeometry = readDisplayGeometry()
+
+    /**
+     * Hears every real change of the screen (rotation, size, camera cutout), including the ones the
+     * configuration callback never reports, such as flipping landscape <-> reverse landscape.
+     */
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) onDisplayGeometryChanged()
+        }
+    }
 
     /**
      * True when the landscape camera is on the right edge. A flow (not computed once per rotation in
@@ -410,6 +440,7 @@ class IslandOverlayController(private val context: Context) {
         lifecycleOwner.onCreate()
         addOverlay()
         registerLockReceiver()
+        displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         observeIconPreferences()
         observeLayout()
         observeBehaviour()
@@ -458,6 +489,7 @@ class IslandOverlayController(private val context: Context) {
         cutoutWidthJob?.cancel()
         CutoutWidthBus.update(kind = null, grownForDots = false, grownForStatusDot = false)
         runCatching { context.unregisterReceiver(lockReceiver) }
+        runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         removeOverlay()
         lifecycleOwner.onDestroy()
         HotspotClients.stop()
@@ -606,14 +638,7 @@ class IslandOverlayController(private val context: Context) {
 
     /** The current window width in px, following the device's live orientation. */
     private fun computeDisplayWidthPx(): Int {
-        val (width, height) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            bounds.width() to bounds.height()
-        } else {
-            @Suppress("DEPRECATION")
-            val metrics = context.resources.displayMetrics
-            metrics.widthPixels to metrics.heightPixels
-        }
+        val (width, height) = currentScreenSizePx()
         // In landscape mode, size relative to portrait width so the pill remains reasonably sized
         // and leaves ample space on either side of the top edge for the notification shade pull.
         // Judge landscape from the window's own shape, not from [currentOrientation]: this runs while
@@ -691,6 +716,45 @@ class IslandOverlayController(private val context: Context) {
             (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
     }
 
+    /** Rotation, size and camera cutout as the display reports them right now. */
+    private fun readDisplayGeometry(): DisplayGeometry {
+        val (widthPx, heightPx) = currentScreenSizePx()
+        return DisplayGeometry(
+            rotation = currentDisplayRotation(),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            cutout = CutoutMetrics.displayCutoutBoundsPx(context),
+        )
+    }
+
+    /**
+     * The screen really changed (reported by [displayListener], no fixed delays). A new rotation or
+     * orientation goes through [onOrientationChanged]; if only the size or the camera data arrived
+     * late, the geometry is read again and the window is re-placed.
+     */
+    private fun onDisplayGeometryChanged() {
+        val geometry = readDisplayGeometry()
+        if (geometry == lastGeometry) return
+        lastGeometry = geometry
+        val orientation = if (geometry.widthPx > geometry.heightPx) {
+            Configuration.ORIENTATION_LANDSCAPE
+        } else {
+            Configuration.ORIENTATION_PORTRAIT
+        }
+        if (orientation != currentOrientation || geometry.rotation != currentRotation) {
+            onOrientationChanged(orientation)
+            return
+        }
+        if (composeView == null) return
+        refreshGeometry()
+        if (overlayHidden) return
+        windowResizeJob?.cancel()
+        resizeWindow(
+            windowWidthPx(layoutState.value),
+            windowHeightPx(layoutState.value, expanded),
+        )
+    }
+
     /** Second look at the geometry shortly after a rotation; re-places the window only if it changed. */
     private fun remeasureAfterRotation() {
         if (composeView == null || currentDisplayRotation() != currentRotation) return
@@ -705,6 +769,7 @@ class IslandOverlayController(private val context: Context) {
 
     /** Adopt a new orientation/rotation: resize to the live width and re-place the window. */
     private fun applyRotation(orientation: Int, rotation: Int) {
+        lastGeometry = readDisplayGeometry()
         currentOrientation = orientation
         currentRotation = rotation
         orientationState.value = orientation
@@ -3215,9 +3280,22 @@ class IslandOverlayController(private val context: Context) {
         return windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
     }
 
-    /** The current display size in px in the live orientation (width, height). */
-    private fun currentScreenSizePx(): Pair<Int, Int> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+    /**
+     * The current display size in px in the live orientation (width, height). Read from the same
+     * display as the rotation and the camera cutout, so the three always agree; the window metrics
+     * are only the fallback.
+     */
+    @Suppress("DEPRECATION")
+    private fun currentScreenSizePx(): Pair<Int, Int> {
+        val display = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        if (display != null) {
+            val metrics = DisplayMetrics()
+            display.getRealMetrics(metrics)
+            if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+                return metrics.widthPixels to metrics.heightPixels
+            }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val bounds = windowManager.currentWindowMetrics.bounds
             bounds.width() to bounds.height()
         } else {
@@ -3225,6 +3303,7 @@ class IslandOverlayController(private val context: Context) {
             val metrics = context.resources.displayMetrics
             metrics.widthPixels to metrics.heightPixels
         }
+    }
 
     /**
      * The camera cutout's right edge relative to the screen's horizontal centre, in dp. Null when

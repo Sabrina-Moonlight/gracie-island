@@ -5737,7 +5737,8 @@ internal fun ContactPhoto(bitmap: ImageBitmap, size: Dp, modifier: Modifier = Mo
  * Album art, cropped to fill. Normally a rounded square; [circle] crops it to a full disc instead,
  * and [rotate] implies that while also spinning it ([ALBUM_SPIN_MS] per turn) while [playing],
  * freezing at its current angle when paused. A non-null [strokeColor] rings the cover, set apart
- * from it by a small gap.
+ * from it by a small gap; while [playing] that ring is the moving one of [AnimatedAlbumRing], and
+ * a still ring otherwise.
  *
  * [size] is the cover's ceiling rather than a promise. The expanded layout gives this a height budget
  * that shrinks as the track text and transport controls take their share, and because a `size()` is
@@ -5758,6 +5759,8 @@ internal fun AlbumArt(
 ) {
     val round = circle || rotate
     val angle = remember { Animatable(0f) }
+    // Held here, not inside the moving ring, so a pause and a resume carry on from where they stopped.
+    val ringSim = remember { AlbumRingSim() }
     // Spin only while enabled and playing; on pause the effect cancels and the angle holds. Restart
     // repeats identical 0→360 turns from the held value, so a pause/resume is seamless.
     LaunchedEffect(rotate, playing) {
@@ -5784,7 +5787,17 @@ internal fun AlbumArt(
             .aspectRatio(1f),
         contentAlignment = Alignment.Center,
     ) {
-        if (strokeColor != null) {
+        if (strokeColor != null && playing) {
+            // The moving ring draws inside this same footprint, so playing never shifts the cover.
+            AnimatedAlbumRing(
+                sim = ringSim,
+                color = strokeColor,
+                round = round,
+                strokeWidth = strokeWidth,
+                gap = gap,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else if (strokeColor != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()

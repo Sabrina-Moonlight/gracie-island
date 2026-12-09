@@ -1,0 +1,187 @@
+package com.ekoehler.expressivecutout.overlay
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.unit.Dp
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.random.Random
+
+/** Time one full turn of the two strokes takes. */
+private const val RING_SPIN_MS = 4500f
+
+/** How far round each stroke reaches (a quarter turn, so the two leave a half turn of gap). */
+private val RING_STROKE_SWEEP = (PI * 0.5).toFloat()
+
+/** The stroke is a point at its tail and reaches full width this far along its length. */
+private const val RING_TAIL_TAPER = 0.65f
+
+/** The slide of a stroke towards the cover, as a share of the gap between cover and ring. */
+private const val RING_DRIFT_OF_GAP = 0.4f
+
+private const val RING_SAMPLES = 40
+private const val RING_MAX_BALLS = 3
+private val TAU = (2.0 * PI).toFloat()
+
+/**
+ * The state of the album ring's motion: where the two strokes are and which little balls are in
+ * the air. Kept apart from the drawing so it survives the ring leaving composition on a pause and
+ * picks up where it stopped.
+ */
+internal class AlbumRingSim {
+    class Ball(var angle: Float, val durationMs: Float, val height: Float, val radius: Float) {
+        var ageMs = 0f
+    }
+
+    /** Where the first stroke's tail is, in radians. The second one sits half a turn behind it. */
+    var angle = 0f
+        private set
+    val balls = ArrayList<Ball>()
+    private var nextBallInMs = 300f
+
+    fun step(dtMs: Float) {
+        val turn = dtMs / RING_SPIN_MS * TAU
+        angle += turn
+        nextBallInMs -= dtMs
+        if (nextBallInMs <= 0f) {
+            if (balls.size < RING_MAX_BALLS) {
+                balls += Ball(
+                    angle = Random.nextFloat() * TAU,
+                    durationMs = 750f + Random.nextFloat() * 450f,
+                    height = 0.04f + Random.nextFloat() * 0.03f,
+                    radius = 0.02f + Random.nextFloat() * 0.012f,
+                )
+            }
+            nextBallInMs = 700f + Random.nextFloat() * 1600f
+        }
+        for (ball in balls) {
+            ball.ageMs += dtMs
+            // The balls ride the ring, so they leave and land on the same spot of it.
+            ball.angle += turn
+        }
+        balls.removeAll { it.ageMs >= it.durationMs }
+    }
+}
+
+/**
+ * The distance from the centre of a rounded square (half its side [half], corner radius [corner])
+ * to its edge along the direction [theta]. With [corner] equal to [half] it is a circle. A square
+ * with offset edges is another rounded square whose corner radius grew by the same amount, so the
+ * ring keeps an even distance from a square cover this way.
+ */
+internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Float {
+    val ux = abs(cos(theta))
+    val uy = abs(sin(theta))
+    val flat = half / max(ux, uy)
+    val inset = half - min(corner, half)
+    if (flat * ux <= inset || flat * uy <= inset) return flat
+    val dot = (ux + uy) * inset
+    return dot + sqrt(dot * dot - 2f * inset * inset + corner * corner)
+}
+
+/**
+ * The ring around the album cover while the music plays: two strokes that turn together, each a
+ * fine point at its tail that thickens into a round head and slides a little towards the cover,
+ * with small balls now and then hopping out of the ring and back into it. It takes the place the
+ * still ring has in [AlbumArt], inside the same footprint, so nothing around it moves.
+ */
+@Composable
+internal fun AnimatedAlbumRing(
+    sim: AlbumRingSim,
+    color: Color,
+    round: Boolean,
+    strokeWidth: Dp,
+    gap: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val tick = remember { mutableLongStateOf(0L) }
+    val path = remember { Path() }
+    LaunchedEffect(sim) {
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            sim.step(((now - last) / 1_000_000f).coerceIn(0f, 50f))
+            last = now
+            tick.longValue = now
+        }
+    }
+    Canvas(modifier) {
+        // Read so each frame redraws the ring without recomposing anything.
+        @Suppress("UNUSED_VARIABLE")
+        val frame = tick.longValue
+        drawAlbumRing(sim, path, color, round, strokeWidth.toPx(), gap.toPx())
+    }
+}
+
+private fun DrawScope.drawAlbumRing(
+    sim: AlbumRingSim,
+    path: Path,
+    color: Color,
+    round: Boolean,
+    strokePx: Float,
+    gapPx: Float,
+) {
+    val side = size.minDimension
+    val centre = Offset(size.width / 2f, size.height / 2f)
+    // The cover's own half side and corner radius, as AlbumArt lays it out inside the ring.
+    val coverHalf = side / 2f - strokePx - gapPx
+    val coverCorner = if (round) coverHalf else coverHalf * 0.48f
+    // The ring's middle line sits this far from the cover's edge, as does the old still ring.
+    val middle = gapPx + strokePx / 2f
+    val drift = gapPx * RING_DRIFT_OF_GAP
+    val headRadius = strokePx / 2f
+
+    fun point(theta: Float, offset: Float): Offset {
+        val r = roundedSquareRadius(theta, coverHalf + offset, coverCorner + offset)
+        return Offset(centre.x + cos(theta) * r, centre.y + sin(theta) * r)
+    }
+
+    fun drawStroke(start: Float) {
+        path.rewind()
+        for (i in 0..RING_SAMPLES) {
+            val t = i / RING_SAMPLES.toFloat()
+            val width = headRadius * min(1f, t / RING_TAIL_TAPER).pow(0.9f)
+            val p = point(start + t * RING_STROKE_SWEEP, middle + drift * (1f - 2f * t) + width)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        for (i in RING_SAMPLES downTo 0) {
+            val t = i / RING_SAMPLES.toFloat()
+            val width = headRadius * min(1f, t / RING_TAIL_TAPER).pow(0.9f)
+            val p = point(start + t * RING_STROKE_SWEEP, middle + drift * (1f - 2f * t) - width)
+            path.lineTo(p.x, p.y)
+        }
+        path.close()
+        drawPath(path, color)
+        drawCircle(color, headRadius, point(start + RING_STROKE_SWEEP, middle - drift))
+    }
+
+    drawStroke(sim.angle)
+    drawStroke(sim.angle + PI.toFloat())
+
+    for (ball in sim.balls) {
+        val p = ball.ageMs / ball.durationMs
+        val hop = 4f * p * (1f - p)
+        val fade = min(1f, min(p / 0.12f, (1f - p) / 0.12f)).coerceAtLeast(0f)
+        drawCircle(
+            color = color,
+            radius = side * ball.radius * (1f + 0.25f * hop),
+            center = point(ball.angle, middle + ball.height * side * hop),
+            alpha = fade,
+        )
+    }
+}

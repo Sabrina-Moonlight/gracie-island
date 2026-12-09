@@ -722,11 +722,11 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                 // The event is emitted on the first sighting and again whenever the percentage moves,
                 // so the ring on the pill follows the download instead of staying frozen.
                 // Browsers often post an indeterminate bar (size unknown) or write the percentage in the
-                // text only: fall back to that, and to an empty ring, so the ring is always drawn.
+                // text only: fall back to that. When neither gives a real percentage the progress stays
+                // null and the pill draws no ring at all (an empty full circle says nothing).
                 val progress = getProgressDataOrNull(sbn)
                     ?: downloadPercentFromText(sbn)?.let { ProgressData(max = 100, current = it, title = download.fileName) }
-                    ?: ProgressData(max = 100, current = 0, title = download.fileName)
-                val percent = progress.current * 100 / progress.max.coerceAtLeast(1)
+                val percent = progress?.let { it.current * 100 / it.max.coerceAtLeast(1) } ?: UNKNOWN_PERCENT
                 val lastPercent = downloadPercents.put(sbn.key, percent)
                 if (previous != DownloadNotificationParser.State.IN_PROGRESS || lastPercent != percent) {
                     emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, download.fileName, progress)
@@ -1160,6 +1160,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
          * in flight at once; purely a guard against runaway growth.
          */
         private const val MAX_TRACKED_KEYS = 64
+
+        /** Stand-in "percentage" for a download whose progress is unknown, so a change to or from it re-emits. */
+        private const val UNKNOWN_PERCENT = -1
 
         /**
          * How long a finished download stays announced, so the same file finishing under a re-posted
