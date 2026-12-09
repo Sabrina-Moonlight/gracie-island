@@ -11,6 +11,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import kotlin.math.PI
 import kotlin.math.abs
@@ -34,6 +35,15 @@ private const val RING_TAIL_TAPER = 0.65f
 /** The slide of a stroke towards the cover, as a share of the gap between cover and ring. */
 private const val RING_DRIFT_OF_GAP = 0.4f
 
+/** A stroke at rest reaches half a turn, so the two close the ring; a hair more hides the seam. */
+private val RING_STILL_SWEEP = (PI + 0.01).toFloat()
+
+/** At rest the taper is nearly gone, so the stroke is as wide along its whole length as the still ring. */
+private const val RING_STILL_TAPER = 0.02f
+
+/** Time the ring takes to settle into a pause, or to start moving again on a resume. */
+private const val RING_TRANSITION_MS = 700f
+
 private const val RING_SAMPLES = 40
 private const val RING_MAX_BALLS = 3
 private val TAU = (2.0 * PI).toFloat()
@@ -43,7 +53,7 @@ private val TAU = (2.0 * PI).toFloat()
  * the air. Kept apart from the drawing so it survives the ring leaving composition on a pause and
  * picks up where it stopped.
  */
-internal class AlbumRingSim {
+internal class AlbumRingSim(playing: Boolean = true) {
     class Ball(var angle: Float, val durationMs: Float, val height: Float, val radius: Float) {
         var ageMs = 0f
     }
@@ -54,10 +64,22 @@ internal class AlbumRingSim {
     val balls = ArrayList<Ball>()
     private var nextBallInMs = 300f
 
-    fun step(dtMs: Float) {
-        val turn = dtMs / RING_SPIN_MS * TAU
+    /** How far the ring is towards playing: 0 is the still ring of a pause, 1 the full motion. */
+    var progress = if (playing) 1f else 0f
+        private set
+
+    /** [progress] eased, so the ring slows into a pause and speeds out of it without a corner. */
+    val level: Float
+        get() = progress * progress * (3f - 2f * progress)
+
+    fun step(dtMs: Float, playing: Boolean) {
+        val change = dtMs / RING_TRANSITION_MS
+        progress = if (playing) min(1f, progress + change) else max(0f, progress - change)
+        val turn = dtMs / RING_SPIN_MS * TAU * level
         angle += turn
-        nextBallInMs -= dtMs
+        if (progress <= 0f) balls.clear()
+        // New balls only hop once the ring is moving at full pace again.
+        if (level >= 0.95f) nextBallInMs -= dtMs
         if (nextBallInMs <= 0f) {
             if (balls.size < RING_MAX_BALLS) {
                 balls += Ball(
@@ -107,15 +129,19 @@ internal fun AnimatedAlbumRing(
     round: Boolean,
     strokeWidth: Dp,
     gap: Dp,
+    playing: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val tick = remember { mutableLongStateOf(0L) }
     val path = remember { Path() }
-    LaunchedEffect(sim) {
+    // Runs while playing and until a pause has finished settling, then stops: a ring at rest costs
+    // no frames. The last pass leaves the still ring drawn.
+    LaunchedEffect(sim, playing) {
+        if (!playing && sim.progress <= 0f) return@LaunchedEffect
         var last = withFrameNanos { it }
-        while (true) {
+        while (playing || sim.progress > 0f) {
             val now = withFrameNanos { it }
-            sim.step(((now - last) / 1_000_000f).coerceIn(0f, 50f))
+            sim.step(((now - last) / 1_000_000f).coerceIn(0f, 50f), playing)
             last = now
             tick.longValue = now
         }
@@ -143,31 +169,48 @@ private fun DrawScope.drawAlbumRing(
     val coverCorner = if (round) coverHalf else coverHalf * 0.48f
     // The ring's middle line sits this far from the cover's edge, as does the old still ring.
     val middle = gapPx + strokePx / 2f
-    val drift = gapPx * RING_DRIFT_OF_GAP
+    val level = sim.level
+    val drift = gapPx * RING_DRIFT_OF_GAP * level
     val headRadius = strokePx / 2f
+    val sweep = RING_STILL_SWEEP + (RING_STROKE_SWEEP - RING_STILL_SWEEP) * level
+    val taper = RING_STILL_TAPER + (RING_TAIL_TAPER - RING_STILL_TAPER) * level
 
     fun point(theta: Float, offset: Float): Offset {
         val r = roundedSquareRadius(theta, coverHalf + offset, coverCorner + offset)
         return Offset(centre.x + cos(theta) * r, centre.y + sin(theta) * r)
     }
 
+    if (level <= 0f) {
+        // At rest: one plain ring, the same line the strokes close into, drawn in a single pass so
+        // a see-through colour doesn't darken where two strokes would meet.
+        path.rewind()
+        val steps = RING_SAMPLES * 4
+        for (i in 0..steps) {
+            val p = point(TAU * i / steps, middle)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        path.close()
+        drawPath(path, color, style = Stroke(width = strokePx))
+        return
+    }
+
     fun drawStroke(start: Float) {
         path.rewind()
         for (i in 0..RING_SAMPLES) {
             val t = i / RING_SAMPLES.toFloat()
-            val width = headRadius * min(1f, t / RING_TAIL_TAPER).pow(0.9f)
-            val p = point(start + t * RING_STROKE_SWEEP, middle + drift * (1f - 2f * t) + width)
+            val width = headRadius * min(1f, t / taper).pow(0.9f)
+            val p = point(start + t * sweep, middle + drift * (1f - 2f * t) + width)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         for (i in RING_SAMPLES downTo 0) {
             val t = i / RING_SAMPLES.toFloat()
-            val width = headRadius * min(1f, t / RING_TAIL_TAPER).pow(0.9f)
-            val p = point(start + t * RING_STROKE_SWEEP, middle + drift * (1f - 2f * t) - width)
+            val width = headRadius * min(1f, t / taper).pow(0.9f)
+            val p = point(start + t * sweep, middle + drift * (1f - 2f * t) - width)
             path.lineTo(p.x, p.y)
         }
         path.close()
         drawPath(path, color)
-        drawCircle(color, headRadius, point(start + RING_STROKE_SWEEP, middle - drift))
+        drawCircle(color, headRadius, point(start + sweep, middle - drift))
     }
 
     drawStroke(sim.angle)
@@ -181,7 +224,7 @@ private fun DrawScope.drawAlbumRing(
             color = color,
             radius = side * ball.radius * (1f + 0.25f * hop),
             center = point(ball.angle, middle + ball.height * side * hop),
-            alpha = fade,
+            alpha = fade * level,
         )
     }
 }
