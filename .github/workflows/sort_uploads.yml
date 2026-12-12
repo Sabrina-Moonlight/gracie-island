@@ -6,6 +6,7 @@ name: Sort Uploads
 # Si hay un ZIP en "0-sort-uploads", lo abre y copia su contenido al repositorio: los archivos nuevos se colocan
 #    y los que ya existen se PISAN con la versión del ZIP (se salta .github/workflows, que GitHub no deja tocar a un robot).
 #    Dentro del ZIP puede ir un ROUTES.txt (Nombre.ext = ruta/completa/Nombre.ext) y un DELETE.txt.
+# Los archivos gracie-*-lista-*.md (listas de la app) que se suban junto a los ZIP se omiten y no rompen el proceso.
 # Si hay un "0-sort-uploads/DELETE.txt" (una ruta por línea), borra esos archivos del repositorio.
 on:
   push:
@@ -152,6 +153,11 @@ jobs:
             [ -f "$f" ] || continue
             name=$(basename "$f")
             case "$name" in PLACEHOLDER.md|ROUTES.txt|DELETE.txt|*.zip) continue;; esac
+            # Las listas de la app (gracie-APP-vNN-lista-descripcion.md) son notas para el chat: se omiten, no se mueven ni dan error.
+            case "$name" in gracie-*-lista-*.md)
+              echo "- \`$name\`: lista de la app, omitida (se queda en \`0-sort-uploads\`; bórrala a mano si ya no la quieres)." >> /tmp/informe.md
+              continue;;
+            esac
 
             dest=""
             # 1) Ruta indicada a mano en ROUTES.txt (formato: Nombre.kt = ruta/completa/Nombre.kt)
