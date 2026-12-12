@@ -46,6 +46,18 @@ private const val RING_TRANSITION_MS = 700f
 
 private const val RING_SAMPLES = 40
 private const val RING_MAX_BALLS = 3
+
+/**
+ * How far, in radians, a ball keeps from the end of a stroke (its round head, or the fine tail of the
+ * next one) when it appears, so it hops out of the empty stretch of ring and never over a stroke.
+ */
+private const val RING_BALL_CLEARANCE = 0.25f
+
+/**
+ * The balls are only drawn while the ring is this close to full motion. When a pause starts the
+ * strokes grow to close the ring, so the balls have to be gone before they could reach one.
+ */
+private const val RING_BALL_MIN_LEVEL = 0.9f
 private val TAU = (2.0 * PI).toFloat()
 
 /**
@@ -81,12 +93,18 @@ internal class AlbumRingSim(playing: Boolean = true) {
         // New balls only hop once the ring is moving at full pace again.
         if (level >= 0.95f) nextBallInMs -= dtMs
         if (nextBallInMs <= 0f) {
-            if (balls.size < RING_MAX_BALLS) {
+            // The two strokes sit half a turn apart and the balls ride the ring with them, so a ball
+            // that starts in the empty stretch after one stroke stays clear of both of them.
+            val sweep = RING_STILL_SWEEP + (RING_STROKE_SWEEP - RING_STILL_SWEEP) * level
+            val from = sweep + RING_BALL_CLEARANCE
+            val to = PI.toFloat() - RING_BALL_CLEARANCE
+            if (balls.size < RING_MAX_BALLS && to > from) {
+                val stretch = if (Random.nextBoolean()) 0f else PI.toFloat()
                 balls += Ball(
-                    angle = Random.nextFloat() * TAU,
+                    angle = angle + stretch + from + Random.nextFloat() * (to - from),
                     durationMs = 750f + Random.nextFloat() * 450f,
                     height = 0.04f + Random.nextFloat() * 0.03f,
-                    radius = 0.02f + Random.nextFloat() * 0.012f,
+                    radius = 0.025f + Random.nextFloat() * 0.015f,
                 )
             }
             nextBallInMs = 700f + Random.nextFloat() * 1600f
@@ -119,8 +137,9 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 /**
  * The ring around the album cover while the music plays: two strokes that turn together, each a
  * fine point at its tail that thickens into a round head and slides a little towards the cover,
- * with small balls now and then hopping out of the ring and back into it. It takes the place the
- * still ring has in [AlbumArt], inside the same footprint, so nothing around it moves.
+ * with small balls now and then hopping out of the empty stretches of the ring and back into them.
+ * It takes the place the still ring has in [AlbumArt], inside the same footprint, so nothing around
+ * it moves.
  */
 @Composable
 internal fun AnimatedAlbumRing(
@@ -224,7 +243,7 @@ private fun DrawScope.drawAlbumRing(
             color = color,
             radius = side * ball.radius * (1f + 0.25f * hop),
             center = point(ball.angle, middle + ball.height * side * hop),
-            alpha = fade * level,
+            alpha = fade * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
         )
     }
 }

@@ -165,7 +165,6 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import android.net.Uri
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.ui.hapticfeedback.HapticFeedback
@@ -2495,14 +2494,13 @@ internal fun permissionDotsOnLeftSide(
 
 /**
  * How wide the trailing content of the collapsed pill is for [this] event (the timer's remaining
- * time, the progress ring, the music button, the trailing text or the status dot), estimated on the
+ * time, the music button, the trailing text or the status dot), estimated on the
  * generous side so the dots are never drawn over it. Zero when it draws nothing there.
  */
 internal fun IslandEvent.collapsedTrailingContentWidthDp(heightDp: Int, statusDotShown: Boolean): Float {
     val charWidth = heightDp * TRAILING_TEXT_SIZE_FRACTION * TRAILING_TEXT_CHAR_WIDTH_EM
     var width = 0f
     if (timer != null) width = maxOf(width, TIMER_TEXT_CHARS * charWidth)
-    if (progressData != null && !progressData.isComplete) width = maxOf(width, heightDp * 0.5f)
     if (media?.rightButton == true && !media.miniPlayer) width = maxOf(width, heightDp * BADGE_SIZE_FRACTION)
     if (timer == null && progressData == null && !(media?.rightButton == true)) {
         width = maxOf(width, collapsedTrailingTextLength() * charWidth)
@@ -2668,16 +2666,7 @@ private fun CollapsedContent(
                 )
             }
         }
-        // A finished progress draws nothing: no check-mark disc is left sitting on the trailing edge.
-        event.progressData?.takeIf { !isStickToCamera && !it.isComplete }?.let { progress ->
-            CollapsedProgressIndicator(
-                progress = progress,
-                color = event.primaryColor(),
-                heightDp = heightDp,
-                trailingInsetDp = trailingInsetDp,
-                modifier = Modifier.align(Alignment.CenterEnd),
-            )
-        }
+        // A download or loading progress draws no ring on the collapsed pill: an empty circle says nothing.
         rightButton?.let { action ->
             MediaNormalButton(
                 action = action,
@@ -2858,137 +2847,6 @@ private const val TINY_INSET_FRACTION = 0.18f
 
 /** The glyph the tiny cutout carries for a call, standing in for the event's contact avatar. */
 private val TINY_CALL_GLYPH = IslandIcon.Vector(Icons.Rounded.PhoneInTalk)
-
-/**
- * A circular progress indicator on the trailing edge of the collapsed island. Sweeps from 0% to
- * 100% while in progress, and upon completion seamlessly fills in, bounces in a checkmark, and
- * emits an expanding radiating pulse wave.
- */
-@Composable
-private fun CollapsedProgressIndicator(
-    progress: ProgressData,
-    color: Color,
-    heightDp: Int,
-    trailingInsetDp: Int,
-    modifier: Modifier = Modifier,
-) {
-    val indicatorSize = (heightDp * 0.5f).dp
-    val strokeWidth = (heightDp * 0.06f).dp
-    val primaryColor = color
-    val primaryContainer = color.copy(alpha = 0.25f)
-    val onPrimaryColor = if (color.luminance() > 0.5f) PILL_TEXT_COLOR_DARK else PILL_TEXT_COLOR
-
-    val indicatorModifier = modifier
-        .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp)
-
-    val fraction = if (progress.max <= 0) 0f
-        else (progress.current.toFloat() / progress.max).coerceIn(0f, 1f)
-    val animatedFraction by animateFloatAsState(
-        targetValue = fraction,
-        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-        label = "collapsedProgress",
-    )
-
-    val isComplete = progress.isComplete || (fraction >= 1f && progress.max > 0)
-
-    val fillScale by animateFloatAsState(
-        targetValue = if (isComplete) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessLow,
-        ),
-        label = "progressCompleteFill",
-    )
-
-    val checkmarkScale by animateFloatAsState(
-        targetValue = if (isComplete) 1f else 0f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMediumLow,
-        ),
-        label = "progressCompleteCheckmark",
-    )
-
-    val infiniteTransition = rememberInfiniteTransition(label = "completedProgressPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1f,
-        targetValue = 2.2f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulseScale",
-    )
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = if (isComplete) 0.65f else 0f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulseAlpha",
-    )
-
-    Box(
-        modifier = indicatorModifier.size(indicatorSize),
-        contentAlignment = Alignment.Center,
-    ) {
-        // Radiating pulse wave upon download completion
-        if (isComplete && pulseAlpha > 0f) {
-            Box(
-                modifier = Modifier
-                    .size(indicatorSize)
-                    .graphicsLayer {
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                        alpha = pulseAlpha
-                    }
-                    .clip(CircleShape)
-                    .background(primaryColor),
-            )
-        }
-
-        // Circular progress ring
-        CircularProgressIndicator(
-            progress = { animatedFraction },
-            modifier = Modifier.size(indicatorSize),
-            color = primaryColor,
-            trackColor = if (isComplete) primaryColor.copy(alpha = 0.2f) else primaryContainer,
-            strokeWidth = strokeWidth,
-            strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
-        )
-
-        // Seamless inner fill disc
-        if (fillScale > 0f) {
-            Box(
-                modifier = Modifier
-                    .size(indicatorSize)
-                    .graphicsLayer {
-                        scaleX = fillScale
-                        scaleY = fillScale
-                    }
-                    .clip(CircleShape)
-                    .background(primaryColor),
-                contentAlignment = Alignment.Center,
-            ) {
-                // Check mark icon
-                if (checkmarkScale > 0f) {
-                    Icon(
-                        imageVector = Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = onPrimaryColor,
-                        modifier = Modifier
-                            .size(indicatorSize * 0.65f)
-                            .graphicsLayer {
-                                scaleX = checkmarkScale
-                                scaleY = checkmarkScale
-                            },
-                    )
-                }
-            }
-        }
-    }
-}
 
 /**
  * [RadiatingStatusDot] that pops in and out as [color] becomes non-null or null, like the permission

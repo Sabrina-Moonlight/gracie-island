@@ -293,7 +293,7 @@ fun IslandEvent.usesTinyCutout(callOngoing: Boolean): Boolean =
 
 /**
  * Whether this event writes anything on the collapsed pill's trailing edge: the timer's remaining
- * time, a progress ring, the music tile's transport button, a trailing text such as the battery
+ * time, the music tile's transport button, a trailing text such as the battery
  * percentage. The permission dots share that edge, so this is what
  * decides whether the pill has to grow to the right to hold both.
  *
@@ -301,6 +301,6 @@ fun IslandEvent.usesTinyCutout(callOngoing: Boolean): Boolean =
  * two can't drift apart and leave the dots drawn outside the window that has to contain them.
  */
 fun IslandEvent.hasCollapsedTrailingContent(): Boolean =
-    timer != null || (progressData != null && !progressData.isComplete) ||
+    timer != null ||
         (media?.rightButton == true && !media.miniPlayer) ||
         trailingText != null || hotspot?.badge != null
