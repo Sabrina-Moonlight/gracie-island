@@ -3,6 +3,13 @@ package com.ekoehler.expressivecutout.overlay
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.Canvas
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
@@ -201,6 +208,8 @@ import com.ekoehler.expressivecutout.data.AnimationStyle
 import com.ekoehler.expressivecutout.data.AppearanceSettings
 import com.ekoehler.expressivecutout.data.CenterShortcut
 import com.ekoehler.expressivecutout.data.CutoutColor
+import com.ekoehler.expressivecutout.data.asHiddenEmptyCutout
+import com.ekoehler.expressivecutout.data.BehaviourSettings
 import com.ekoehler.expressivecutout.data.GestureAction
 import com.ekoehler.expressivecutout.data.IconSource
 import com.ekoehler.expressivecutout.data.CALL_MAX_WIDTH_PERCENT
@@ -210,6 +219,7 @@ import com.ekoehler.expressivecutout.data.IslandLayout
 import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
 import com.ekoehler.expressivecutout.data.asCallCutout
 import com.ekoehler.expressivecutout.data.asEmptyInfoCutout
+import com.ekoehler.expressivecutout.data.widenedRightFor
 import com.ekoehler.expressivecutout.data.emptyInfoSideRoomDp
 import com.ekoehler.expressivecutout.data.asSplitCallCutout
 import com.ekoehler.expressivecutout.data.asTinyCutout
@@ -351,13 +361,22 @@ internal fun calculateExpandedNotificationHeightDp(
 /**
  * Height of the music progress bar, matching Material 3's LinearProgressIndicator default track.
  */
-private const val MEDIA_PROGRESS_HEIGHT_DP = 4
+private const val MEDIA_PROGRESS_HEIGHT_DP = MEDIA_SEEK_HANDLE_HEIGHT_DP + MEDIA_TIME_HEIGHT_DP
+
+/** The seek bar's parts: the upright handle, the thick track it rides on and the times below. */
+private const val MEDIA_SEEK_HANDLE_HEIGHT_DP = 32
+private const val MEDIA_SEEK_HANDLE_WIDTH_DP = 3
+private const val MEDIA_SEEK_TRACK_HEIGHT_DP = 12
+private const val MEDIA_SEEK_GAP_DP = 4
+private const val MEDIA_SEEK_INNER_CORNER_DP = 2
+private const val MEDIA_SEEK_DOT_DP = 3
+private const val MEDIA_TIME_HEIGHT_DP = 16
 
 /**
  * Breathing room above and below the progress bar, on top of the column's own row spacing. Without
  * it the bar reads as glued to the album row above and the transport buttons below.
  */
-private const val MEDIA_PROGRESS_GAP_DP = 6
+private const val MEDIA_PROGRESS_GAP_DP = 2
 
 /**
  * Extra height added to the expanded music tile when it shows the progress bar: the bar itself, its
@@ -502,6 +521,7 @@ fun DynamicIsland(
     cameraLeftEdgeDp: Float? = null,
     forcedExpanded: Boolean?,
     collapseTrigger: Long = 0L,
+    openRequest: Long = 0L,
     isStickToCamera: Boolean = false,
     isRotation270: Boolean = false,
     /** Landscape only: which side of the screen the camera is on, so a swipe knows which way "toward it" is. */
@@ -532,6 +552,8 @@ fun DynamicIsland(
     expandedSwipeRight: GestureAction,
     showsWhenEmpty: Boolean,
     emptyIcon: IconSource? = null,
+    showEmptyCutout: Boolean = true,
+    hiddenEmptyWidthPercent: Int = BehaviourSettings.DEFAULT_HIDDEN_EMPTY_WIDTH_PERCENT,
     emptyIconColor: CutoutColor? = null,
     emptyInfo: EmptyPillInfoSettings = EmptyPillInfoSettings(),
     unreadCounts: UnreadCounts = UnreadCounts(),
@@ -581,7 +603,8 @@ fun DynamicIsland(
     val emptyPill = event == null && showsWhenEmpty
 
     val initialExpandedState = if (forcedExpanded == false) false else (shownEvent?.initiallyExpanded ?: false)
-    val tapExpandedState = remember(shownEvent?.id, forcedExpanded) { mutableStateOf(initialExpandedState) }
+    // [openRequest] changes on each tap on the bubble, so an event last seen collapsed can open again.
+    val tapExpandedState = remember(shownEvent?.id, forcedExpanded, openRequest) { mutableStateOf(initialExpandedState) }
     var tapExpanded by tapExpandedState
     var centerInteraction by remember { mutableStateOf(0) }
     // Set once the open music player has been touched: the user is busy picking a song.
@@ -604,6 +627,7 @@ fun DynamicIsland(
         isNormalOnly -> false
         else -> forcedExpanded ?: tapExpanded
     }
+    val emptyPillHidden = emptyPill && !isExpanded && !showEmptyCutout
 
     val boopScale = remember { Animatable(1f) }
     val pressExpand = remember { Animatable(0f) }
@@ -643,6 +667,13 @@ fun DynamicIsland(
     val motion = remember(animationStyle, animationSpeed, animationBounce, animationDurationMs) {
         IslandMotion(animationStyle, animationSpeed, animationBounce, animationDurationMs)
     }
+    // Faded rather than snapped, so a hidden pill opening into the center (or closing back) is seen
+    // growing out of nothing and shrinking away instead of popping
+    val hiddenPillAlpha by animateFloatAsState(
+        targetValue = if (emptyPillHidden) 0f else 1f,
+        animationSpec = motion.fade(),
+        label = "hiddenPillAlpha",
+    )
     // A shrink mid-pull restarts the drag detector without a release, so the stretch would stay on the normal pill
     LaunchedEffect(isExpanded) {
         if (!isExpanded && pullStretch.value != 0f) pullStretch.animateTo(0f, motion.boop())
@@ -722,7 +753,9 @@ fun DynamicIsland(
     // visible the pill stays exactly as the user sized it (and keeps their icon, if any).
     val emptySweData = SweData(unreadCounts, battery, wifi, cell)
     val emptyHasItems = emptyPillHasItems(emptyInfo, emptySweData)
-    val emptyDotRoomDp = if (emptyPill && emptyHasItems && permissionDotsEnabled && !isExpanded &&
+    // The microphone's dot is a button, so it gets room of its own even on a pill with no widgets.
+    val emptyDotRoomDp = if (emptyPill && showEmptyCutout && (emptyHasItems || permissionUsage.microphone) &&
+        permissionDotsEnabled && !isExpanded &&
         !isCall && !isTiny && !isStickToCamera
     ) {
         emptyPillDotRoomDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
@@ -734,9 +767,21 @@ fun DynamicIsland(
     val emptyPillCutout = remember(
         collapsed, emptyInfo, unreadCounts, battery != null, wifi != null, cell != null, displayWidthDp,
         density, cameraRightEdgeDp, isStickToCamera, emptyDotsLeftDp, emptyDotsRightDp,
+        showEmptyCutout, hiddenEmptyWidthPercent,
     ) {
-        if (isStickToCamera || !emptyHasItems) {
+        if (!isStickToCamera && !showEmptyCutout) {
+            collapsed.asHiddenEmptyCutout(hiddenEmptyWidthPercent)
+        } else if (isStickToCamera) {
             collapsed
+        } else if (!emptyHasItems) {
+            // Only the microphone's button asks for room here, and only on the right.
+            val needed = if (emptyDotsRightDp > 0f) {
+                permissionDotEndInsetDp(collapsed.heightDp) +
+                    permissionDotRowWidthDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
+            } else {
+                0f
+            }
+            collapsed.widenedRightFor(displayWidthDp, needed, cameraRightEdgeDp)
         } else {
             val (left, right) = emptyPillSideWidthsDp(
                 emptyInfo, collapsed.heightDp, density, emptySweData, emptyDotsLeftDp, emptyDotsRightDp,
@@ -1384,7 +1429,7 @@ fun DynamicIsland(
                             val revealAlpha = (reveal.value / 0.2f).coerceIn(0f, 1f)
                             val fade = if (windowDismiss) 1f else (1f - travel).coerceIn(0.25f, 1f)
                             // The window layer fades everything inside it, so this must not fade twice.
-                            alpha = if (windowed) 1f else fade * revealAlpha
+                            alpha = (if (windowed) 1f else fade * revealAlpha) * hiddenPillAlpha
                         }
                         .islandTapGestures(
                             event = shownEvent,
@@ -2325,9 +2370,8 @@ internal fun albumRingColorFor(event: IslandEvent?): Color? {
 
 /**
  * The colour of the ring around the album cover, or null when the user hasn't asked for one. An
- * enabled ring with no colour picked falls back to the tile's own accent, matching what the
- * settings screen offers as its default swatch. An app/adaptive colour follows the event's own
- * colour, like the island background does.
+ * enabled ring with no colour picked follows the cover, else the player's app colour, and so does
+ * an app/adaptive one, the way the island background follows the event's colour.
  */
 @Composable
 internal fun albumArtStrokeFor(event: IslandEvent): Color? =
@@ -2335,7 +2379,7 @@ internal fun albumArtStrokeFor(event: IslandEvent): Color? =
         // The cover's own dominant colour stands in for the player's launcher-icon colour.
         val eventColor = albumRingColorFor(event) ?: event.primaryColor()
         media.albumArtStrokeColor?.resolve(appColor = eventColor, adaptiveColor = eventColor)
-            ?: event.accent
+            ?: eventColor
     }
 
 /** The fraction of its container a badge takes, and the fraction the glyph inside it takes. */
@@ -2558,6 +2602,8 @@ internal fun permissionDotsOnLeftSide(
     val dotsEnd = pillLeftBaseDp + permissionDotStartInsetDp(heightDp) +
         permissionDotRowWidthDp(usage, heightDp, vertical)
     val needLeft = (dotsEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP)).coerceAtLeast(0f)
+    // Only the right side can grow, and the deafen button must never end up under the camera.
+    if (usage.microphone && needLeft > 0f) return false
     return if (configuredLeft) needLeft <= needRight else needLeft < needRight
 }
 
@@ -3405,10 +3451,14 @@ private fun progressColors(custom: Color?): Pair<Color, Color> =
 @Composable
 fun rememberRelativeTime(postTimeMs: Long?): String? {
     if (postTimeMs == null) return null
-    val relativeTime by produceState(initialValue = formatRelativeTime(postTimeMs), key1 = postTimeMs) {
+    val context = LocalContext.current
+    val relativeTime by produceState(
+        initialValue = NotificationHeaderResolver.formatLocalizedRelativeTime(context, postTimeMs),
+        key1 = postTimeMs, key2 = context.resources.configuration,
+    ) {
         while (true) {
             delay(1_000L)
-            value = formatRelativeTime(postTimeMs)
+            value = NotificationHeaderResolver.formatLocalizedRelativeTime(context, postTimeMs)
         }
     }
     return relativeTime
@@ -4409,10 +4459,14 @@ private fun MediaExpandedContent(
                 like?.let { LikeButton(it) }
             }
 
-            event.media?.takeIf { it.showProgress }?.let {
+            event.media?.takeIf { it.showProgress }?.let { media ->
                 // The column's own row spacing alone leaves the bar crowded between the artwork row
                 // above and the transport controls below, so it gets a gap of its own on each side.
-                SeekableProgressBar(nowPlaying = nowPlaying)
+                val eventColor = event.primaryColor()
+                SeekableProgressBar(
+                    nowPlaying = nowPlaying,
+                    color = media.progressColor?.resolve(eventColor, eventColor) ?: MUSIC_PLAYER_INK,
+                )
             }
 
             event.media?.takeIf { it.showControls }?.let { media ->
@@ -4474,7 +4528,7 @@ private const val LIKE_ICON_SIZE_DP = 22
  * which leaves the card's height unchanged. A session that can't seek only shows progress.
  */
 @Composable
-private fun SeekableProgressBar(nowPlaying: NowPlaying?) {
+private fun SeekableProgressBar(nowPlaying: NowPlaying?, color: Color) {
     val progress = nowPlaying?.progress
     val duration = progress?.durationMs?.takeIf { progress.seekable }
     val latest by rememberUpdatedState(nowPlaying)
@@ -4531,7 +4585,7 @@ private fun SeekableProgressBar(nowPlaying: NowPlaying?) {
     }
 
     Box(modifier = gesture.padding(vertical = MEDIA_PROGRESS_GAP_DP.dp)) {
-        MediaProgressBar(progress = progress, picked = picked)
+        MediaProgressBar(progress = progress, color = color, picked = picked)
     }
 }
 
@@ -4542,17 +4596,22 @@ private fun SeekableProgressBar(nowPlaying: NowPlaying?) {
  * (a live stream) gets the indeterminate bar instead, matching the notification tile's.
  */
 @Composable
-private fun MediaProgressBar(progress: MediaProgress?, picked: Float? = null) {
-    val color = MUSIC_PLAYER_INK
-    val trackColor = MUSIC_PLAYER_INK.copy(alpha = 0.3f)
+private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Float? = null) {
+    val trackColor = color.copy(alpha = 0.3f)
 
     if (progress?.durationMs == null) {
-        LinearProgressIndicator(
-            modifier = Modifier.fillMaxWidth(),
-            color = color,
-            trackColor = trackColor,
-            strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
-        )
+        // As tall as the seek bar, which is the room the island reserved.
+        Box(
+            modifier = Modifier.fillMaxWidth().height(MEDIA_PROGRESS_HEIGHT_DP.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = color,
+                trackColor = trackColor,
+                strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
+            )
+        }
         return
     }
 
@@ -4569,21 +4628,70 @@ private fun MediaProgressBar(progress: MediaProgress?, picked: Float? = null) {
         }
     }
 
-    WavyProgressBar(
-        progress = picked ?: fraction,
-        modifier = Modifier.fillMaxWidth(),
-        waveColor = color,
-        trackColor = trackColor,
-        isWavy = progress.speed != 0f,
-        animated = false,
-    )
-//    LinearProgressIndicator(
-//        progress = { fraction },
-//        modifier = Modifier.fillMaxWidth(),
-//        color = color,
-//        trackColor = trackColor,
-//        strokeCap = ProgressIndicatorDefaults.LinearStrokeCap,
-//    )
+    val shown = (picked ?: fraction).coerceIn(0f, 1f)
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Canvas(modifier = Modifier.fillMaxWidth().height(MEDIA_SEEK_HANDLE_HEIGHT_DP.dp)) {
+            val track = MEDIA_SEEK_TRACK_HEIGHT_DP.dp.toPx()
+            val handle = MEDIA_SEEK_HANDLE_WIDTH_DP.dp.toPx()
+            val gap = MEDIA_SEEK_GAP_DP.dp.toPx()
+            val outer = CornerRadius(track / 2f)
+            val inner = CornerRadius(MEDIA_SEEK_INNER_CORNER_DP.dp.toPx())
+            val top = (size.height - track) / 2f
+            val x = (size.width * shown).coerceIn(handle / 2f, size.width - handle / 2f)
+
+            val playedEnd = x - handle / 2f - gap
+            if (playedEnd > 0f) {
+                val played = RoundRect(
+                    Rect(0f, top, playedEnd, top + track),
+                    topLeft = outer, topRight = inner, bottomRight = inner, bottomLeft = outer,
+                )
+                drawPath(Path().apply { addRoundRect(played) }, color)
+            }
+            val restStart = x + handle / 2f + gap
+            if (restStart < size.width) {
+                val rest = RoundRect(
+                    Rect(restStart, top, size.width, top + track),
+                    topLeft = inner, topRight = outer, bottomRight = outer, bottomLeft = inner,
+                )
+                drawPath(Path().apply { addRoundRect(rest) }, trackColor)
+            }
+            // The dot marking the end, gone once the handle reaches it.
+            val dotX = size.width - track / 2f
+            if (restStart < dotX - MEDIA_SEEK_DOT_DP.dp.toPx()) {
+                drawCircle(color, MEDIA_SEEK_DOT_DP.dp.toPx() / 2f, Offset(dotX, size.height / 2f))
+            }
+            drawRoundRect(
+                color = color,
+                topLeft = Offset(x - handle / 2f, 0f),
+                size = Size(handle, size.height),
+                cornerRadius = CornerRadius(handle / 2f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth().height(MEDIA_TIME_HEIGHT_DP.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val duration = progress.durationMs
+            listOf((duration * shown.toDouble()).toLong(), duration).forEach { ms ->
+                Text(
+                    text = formatTrackTime(ms),
+                    color = MUSIC_PLAYER_INK,
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** A position or length in a track as m:ss, or h:mm:ss from an hour on. */
+private fun formatTrackTime(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    val hours = total / 3600L
+    val minutes = total % 3600L / 60L
+    val seconds = total % 60L
+    return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds) else "%d:%02d".format(minutes, seconds)
 }
 
 /**
@@ -5879,7 +5987,11 @@ internal fun IconBadge(
     // Same thin ring as the album cover, drawn inside the badge's footprint so nothing shifts.
     val ringWidth = if (event.badgeRing) badgeSize * ALBUM_STROKE_FRACTION else 0.dp
     val ringGap = if (event.badgeRing) badgeSize * ALBUM_STROKE_GAP_FRACTION else 0.dp
-    val ringColor = event.primaryColor()
+    // A badge showing a picture of its own (a contact, a cover, an app icon) is ringed in that
+    // picture's colour; a tinted glyph has none, so it keeps the event's.
+    val picture = (event.icon as? IslandIcon.Raster)?.takeIf { event.badgeRing && !it.tint }?.bitmap
+    val pictureColor = remember(picture) { picture?.let { AppIconColorExtractor.extractCoverColor(it) } }
+    val ringColor = pictureColor ?: event.primaryColor()
     Box(
         modifier = modifier
             .size(badgeSize)

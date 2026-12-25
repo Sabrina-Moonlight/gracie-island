@@ -81,7 +81,7 @@ enum class ActionButtonAnimation { SCALE, EXPAND }
  * [OPEN_APP] launches the app chosen in [BehaviourSettings.showsWhenEmptyClickPackage]; [OPEN_CENTER]
  * is reserved for a future feature. Ordered to match the settings selector.
  */
-enum class EmptyClickAction { NONE, OPEN_APP, OPEN_CENTER }
+enum class EmptyClickAction { NONE, OPEN_APP, OPEN_CENTER, OPEN_NOTIFICATIONS }
 
 /**
  * How the island behaves once expanded. [expandedAutoCollapse] chooses between collapsing after
@@ -118,6 +118,8 @@ data class BehaviourSettings(
     val expandedSwipeLeft: GestureAction = DEFAULT_SWIPE_SIDEWAYS,
     val expandedSwipeRight: GestureAction = DEFAULT_SWIPE_SIDEWAYS,
     val showsWhenEmpty: Boolean = SHOWS_WHEN_EMPTY,
+    val showEmptyCutout: Boolean = SHOW_EMPTY_CUTOUT,
+    val hiddenEmptyWidthPercent: Int = DEFAULT_HIDDEN_EMPTY_WIDTH_PERCENT,
     val showsWhenEmptyShowIcon: Boolean = SHOWS_WHEN_EMPTY_SHOW_ICON,
     val showsWhenEmptyIcon: IconSource? = null,
     val showsWhenEmptyIconColor: CutoutColor? = null,
@@ -137,6 +139,11 @@ data class BehaviourSettings(
     val splitIslandEnabled: Boolean = DEFAULT_SPLIT_ISLAND_ENABLED,
     val satellitePosition: SatellitePosition = DEFAULT_SATELLITE_POSITION,
 ) {
+    /** A hidden pill with nothing to do on tap is not put up at all. */
+    val emptyPillActive: Boolean
+        get() = showsWhenEmpty && cutoutEnabled &&
+            (showEmptyCutout || showsWhenEmptyClickAction != EmptyClickAction.NONE)
+
     companion object {
         const val DEFAULT_CUTOUT_ENABLED = true
         const val DEFAULT_HIDE_ON_LOCKSCREEN = false
@@ -173,6 +180,8 @@ data class BehaviourSettings(
         const val MIN_COLLAPSE_SECONDS = 1
         const val MAX_COLLAPSE_SECONDS = 15
         const val SHOWS_WHEN_EMPTY = false
+        const val SHOW_EMPTY_CUTOUT = true
+        const val DEFAULT_HIDDEN_EMPTY_WIDTH_PERCENT = 30
         const val SHOWS_WHEN_EMPTY_SHOW_ICON = false
         val DEFAULT_EMPTY_CLICK_ACTION = EmptyClickAction.NONE
         const val DEFAULT_SHOW_STATUS_DOT = true
@@ -261,6 +270,9 @@ class BehaviourPreferences(private val context: Context) : JsonSerializable {
                 ?.let { runCatching { GestureAction.valueOf(it) }.getOrNull() }
                 ?: legacySwipeAction(prefs, left = false),
             showsWhenEmpty = prefs[SHOWS_WHEN_EMPTY] ?: BehaviourSettings.SHOWS_WHEN_EMPTY,
+            showEmptyCutout = prefs[SHOW_EMPTY_CUTOUT] ?: BehaviourSettings.SHOW_EMPTY_CUTOUT,
+            hiddenEmptyWidthPercent = (prefs[HIDDEN_EMPTY_WIDTH_PERCENT] ?: BehaviourSettings.DEFAULT_HIDDEN_EMPTY_WIDTH_PERCENT)
+                .coerceIn(IslandDimensions.MIN_WIDTH_PERCENT, IslandDimensions.MAX_WIDTH_PERCENT),
             showsWhenEmptyShowIcon = prefs[SHOWS_WHEN_EMPTY_SHOW_ICON] ?: BehaviourSettings.SHOWS_WHEN_EMPTY_SHOW_ICON,
             showsWhenEmptyIcon = prefs[SHOWS_WHEN_EMPTY_ICON]?.let { IconSource.decode(it) },
             showsWhenEmptyIconColor = CutoutColor.deserialize(prefs[SHOWS_WHEN_EMPTY_ICON_COLOR]),
@@ -337,6 +349,8 @@ class BehaviourPreferences(private val context: Context) : JsonSerializable {
             put("expandedSwipeLeft", s.expandedSwipeLeft.name)
             put("expandedSwipeRight", s.expandedSwipeRight.name)
             put("showsWhenEmpty", s.showsWhenEmpty)
+            put("showEmptyCutout", s.showEmptyCutout)
+            put("hiddenEmptyWidthPercent", s.hiddenEmptyWidthPercent)
             put("showsWhenEmptyShowIcon", s.showsWhenEmptyShowIcon)
             put("showsWhenEmptyIcon", s.showsWhenEmptyIcon?.encode() ?: JSONObject.NULL)
             put("showsWhenEmptyIconColor", s.showsWhenEmptyIconColor?.serialize() ?: JSONObject.NULL)
@@ -407,6 +421,9 @@ class BehaviourPreferences(private val context: Context) : JsonSerializable {
             if (obj.has("splitIslandEnabled")) it[SPLIT_ISLAND_ENABLED] = obj.getBoolean("splitIslandEnabled")
             parseEnum<SatellitePosition>(obj, "satellitePosition")?.let { p -> it[SATELLITE_POSITION] = p.name }
             if (obj.has("showsWhenEmpty")) it[SHOWS_WHEN_EMPTY] = obj.getBoolean("showsWhenEmpty")
+            if (obj.has("showEmptyCutout")) it[SHOW_EMPTY_CUTOUT] = obj.getBoolean("showEmptyCutout")
+            if (obj.has("hiddenEmptyWidthPercent")) it[HIDDEN_EMPTY_WIDTH_PERCENT] = obj.getInt("hiddenEmptyWidthPercent")
+                .coerceIn(IslandDimensions.MIN_WIDTH_PERCENT, IslandDimensions.MAX_WIDTH_PERCENT)
             if (obj.has("showsWhenEmptyShowIcon")) it[SHOWS_WHEN_EMPTY_SHOW_ICON] = obj.getBoolean("showsWhenEmptyShowIcon")
             if (obj.has("showsWhenEmptyIcon")) {
                 val raw = if (obj.isNull("showsWhenEmptyIcon")) null else obj.optString("showsWhenEmptyIcon")
@@ -688,6 +705,18 @@ class BehaviourPreferences(private val context: Context) : JsonSerializable {
         it[ALERT_ON_NOTIFICATION] = enabled
     }
 
+    suspend fun setShowEmptyCutout(enabled: Boolean) = context.behaviourDataStore.edit {
+        it[SHOW_EMPTY_CUTOUT] = enabled
+    }
+
+    /** Clamps to the island's width range, so the hidden tap area is never narrower or wider than a pill can be. */
+    suspend fun setHiddenEmptyWidthPercent(percent: Int) = context.behaviourDataStore.edit {
+        it[HIDDEN_EMPTY_WIDTH_PERCENT] = percent.coerceIn(
+            IslandDimensions.MIN_WIDTH_PERCENT,
+            IslandDimensions.MAX_WIDTH_PERCENT,
+        )
+    }
+
     private companion object {
         val CUTOUT_ENABLED = booleanPreferencesKey("cutout_enabled")
         val HIDE_ON_LOCKSCREEN = booleanPreferencesKey("hide_on_lockscreen")
@@ -720,6 +749,8 @@ class BehaviourPreferences(private val context: Context) : JsonSerializable {
         val LEGACY_SWIPE_TO_DISMISS = booleanPreferencesKey("swipe_to_dismiss")
         val LEGACY_SWIPE_DISMISS_DIRECTION = stringPreferencesKey("swipe_dismiss_direction")
         val SHOWS_WHEN_EMPTY = booleanPreferencesKey("shows_when_empty")
+        val SHOW_EMPTY_CUTOUT = booleanPreferencesKey("show_empty_cutout")
+        val HIDDEN_EMPTY_WIDTH_PERCENT = intPreferencesKey("hidden_empty_width_percent")
         val SHOWS_WHEN_EMPTY_SHOW_ICON = booleanPreferencesKey("shows_when_empty_show_icon")
         val SHOW_STATUS_DOT = booleanPreferencesKey("show_status_dot")
         val STATUS_DOT_SIDE = stringPreferencesKey("status_dot_side")

@@ -1,5 +1,8 @@
 package com.ekoehler.expressivecutout.ui.screen
 
+import kotlin.math.roundToInt
+import com.ekoehler.expressivecutout.data.IslandDimensions
+import androidx.compose.runtime.mutableFloatStateOf
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -94,6 +97,9 @@ internal fun ShowsWhenEmptyScreen(
     val layout by viewModel.layout.collectAsStateWithLifecycle()
     val clickPackage = behaviour.showsWhenEmptyClickPackage
 
+    var hiddenWidth by remember(behaviour.hiddenEmptyWidthPercent) {
+        mutableFloatStateOf(behaviour.hiddenEmptyWidthPercent.toFloat())
+    }
     var showIconSheet by remember { mutableStateOf(false) }
     var showMaterialPicker by remember { mutableStateOf(false) }
     var showAppPicker by remember { mutableStateOf(false) }
@@ -125,65 +131,97 @@ internal fun ShowsWhenEmptyScreen(
         SwePreviewCard(
             settings = info,
             collapsed = layout.collapsed,
-            mode = if (behaviour.showsWhenEmpty) SwePreviewMode.PILL else SwePreviewMode.DOT,
-            hiddenWidthPercent = layout.collapsed.widthPercent,
+            mode = when {
+                !behaviour.showsWhenEmpty -> SwePreviewMode.DOT
+                !behaviour.showEmptyCutout -> SwePreviewMode.HIDDEN_AREA
+                else -> SwePreviewMode.PILL
+            },
+            hiddenWidthPercent = hiddenWidth.roundToInt(),
         )
 
         SettingsToggleCard(
             shape = RoundedCornerShape(32.dp),
-            title = stringResource(R.string.shows_when_empty_show_icon),
-            description = stringResource(R.string.shows_when_empty_show_icon_desc),
-            checked = showIcon,
-            onCheckedChange = viewModel::setShowsWhenEmptyShowIcon,
+            title = stringResource(R.string.swe_show_cutout),
+            description = stringResource(R.string.swe_show_cutout_desc),
+            checked = behaviour.showEmptyCutout,
+            onCheckedChange = viewModel::setShowEmptyCutout,
         )
 
-        // The icon + colour controls only make sense once the icon is switched on.
-        AnimatedVisibility(visible = showIcon) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                // Hero: the chosen icon at a glance, plus the "change icon" action.
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(32.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        EmptyIconThumbnail(source = source, containerColor = containerColor, size = 76.dp)
-                        FilledTonalButton(onClick = { showIconSheet = true }) {
-                            Icon(imageVector = Icons.Rounded.Edit, contentDescription = null)
-                            Text(
-                                text = stringResource(R.string.event_change_icon),
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
-                        }
-                    }
-                }
-
-                // The colour of the disc drawn behind the glyph on the pill.
-                ColorPickerCard(
-                    label = stringResource(R.string.shows_when_empty_container_color),
-                    selected = containerColor,
-                    onSelect = { viewModel.setShowsWhenEmptyIconColor(it) },
-                    defaultLabel = stringResource(R.string.label_default),
-                    defaultColor = Color.White,
-                )
-            }
+        // How wide the invisible tap area is, while the pill is not drawn.
+        AnimatedVisibility(visible = !behaviour.showEmptyCutout) {
+            SettingsSliderCard(
+                shape = RoundedCornerShape(32.dp),
+                title = stringResource(R.string.swe_hidden_width_title),
+                description = stringResource(R.string.swe_hidden_width_desc),
+                valueText = "${hiddenWidth.roundToInt()} %",
+                value = hiddenWidth,
+                valueRange = IslandDimensions.MIN_WIDTH_PERCENT.toFloat()..HIDDEN_WIDTH_MAX_PERCENT,
+                step = 1f,
+                onValueChange = { hiddenWidth = it },
+                onCommit = { viewModel.setHiddenEmptyWidthPercent(hiddenWidth.roundToInt()) },
+            )
         }
 
-        // Clock, unread count, battery, Wi-Fi... on either side of the camera hole.
-        SweWidgetEditor(
-            settings = info,
-            onAdd = viewModel::addSweWidget,
-            onUpdate = viewModel::updateSweWidget,
-            onMove = viewModel::moveSweWidget,
-            onSetSide = viewModel::setSweWidgetSide,
-            onRemove = viewModel::removeSweWidget,
-        )
+        // Icon and widgets only make sense on a pill that is drawn.
+        AnimatedVisibility(visible = behaviour.showEmptyCutout) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingsToggleCard(
+                shape = RoundedCornerShape(32.dp),
+                title = stringResource(R.string.shows_when_empty_show_icon),
+                description = stringResource(R.string.shows_when_empty_show_icon_desc),
+                checked = showIcon,
+                onCheckedChange = viewModel::setShowsWhenEmptyShowIcon,
+            )
+
+            // The icon + colour controls only make sense once the icon is switched on.
+            AnimatedVisibility(visible = showIcon) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Hero: the chosen icon at a glance, plus the "change icon" action.
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(32.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            EmptyIconThumbnail(source = source, containerColor = containerColor, size = 76.dp)
+                            FilledTonalButton(onClick = { showIconSheet = true }) {
+                                Icon(imageVector = Icons.Rounded.Edit, contentDescription = null)
+                                Text(
+                                    text = stringResource(R.string.event_change_icon),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // The colour of the disc drawn behind the glyph on the pill.
+                    ColorPickerCard(
+                        label = stringResource(R.string.shows_when_empty_container_color),
+                        selected = containerColor,
+                        onSelect = { viewModel.setShowsWhenEmptyIconColor(it) },
+                        defaultLabel = stringResource(R.string.label_default),
+                        defaultColor = Color.White,
+                    )
+                }
+            }
+
+            // Clock, unread count, battery, Wi-Fi... on either side of the camera hole.
+            SweWidgetEditor(
+                settings = info,
+                onAdd = viewModel::addSweWidget,
+                onUpdate = viewModel::updateSweWidget,
+                onMove = viewModel::moveSweWidget,
+                onSetSide = viewModel::setSweWidgetSide,
+                onRemove = viewModel::removeSweWidget,
+            )
+            }
+        }
 
         // What tapping the resting pill does: nothing, open an app, or expand the shortcut center.
         Card(
@@ -204,6 +242,7 @@ internal fun ShowsWhenEmptyScreen(
                         EmptyClickAction.NONE -> stringResource(R.string.shows_when_empty_click_none)
                         EmptyClickAction.OPEN_APP -> stringResource(R.string.shows_when_empty_click_open_app)
                         EmptyClickAction.OPEN_CENTER -> stringResource(R.string.shows_when_empty_click_open_center)
+                        EmptyClickAction.OPEN_NOTIFICATIONS -> stringResource(R.string.shows_when_empty_click_open_notifications)
                     }
                     Row(
                         modifier = Modifier
@@ -699,3 +738,6 @@ private fun rememberAppLabel(packageName: String): String {
     }
     return label
 }
+
+/** The widest the invisible tap area can be set, as a percentage of the screen width. */
+private const val HIDDEN_WIDTH_MAX_PERCENT = 60f

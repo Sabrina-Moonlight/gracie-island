@@ -314,6 +314,37 @@ fun IslandDimensions.asHiddenEmptyCutout(widthPercent: Int): IslandDimensions =
         notchFlareDp = notchFlareDp,
     )
 
+/**
+ * The resting pill stretched to the right only, so [neededDp] of content fits past the camera hole.
+ * The left edge stays where it was. Unchanged when it already fits.
+ */
+fun IslandDimensions.widenedRightFor(
+    displayWidthDp: Int,
+    neededDp: Float,
+    cameraRightEdgeDp: Float? = null,
+): IslandDimensions {
+    if (neededDp <= 0f || displayWidthDp <= 0) return this
+    val cameraRight = cameraRightEdgeDp ?: DEFAULT_CAMERA_RADIUS_DP
+    val rightEdge = offsetXDp + displayWidthDp * widthPercent / 200f
+    val extra = cameraRight + TINY_CAMERA_GAP_DP + neededDp - rightEdge
+    if (extra <= 0f) return this
+    val percent = widthPercent + kotlin.math.ceil(extra * 100f / displayWidthDp).toInt()
+    val addedDp = displayWidthDp * (percent - widthPercent) / 100f
+    return IslandDimensions.of(
+        widthPercent = percent,
+        heightDp = heightDp,
+        offsetXDp = offsetXDp + (addedDp / 2f).roundToInt(),
+        offsetYDp = offsetYDp,
+        cornerTopLeftDp = cornerTopLeftDp,
+        cornerTopRightDp = cornerTopRightDp,
+        cornerBottomLeftDp = cornerBottomLeftDp,
+        cornerBottomRightDp = cornerBottomRightDp,
+        topMarginDp = topMarginDp,
+        isNotch = isNotch,
+        notchFlareDp = notchFlareDp,
+    )
+}
+
 /** Slack added to the info pill's computed width so rounding never clips its content. */
 private const val EMPTY_INFO_SAFETY_DP = 4f
 

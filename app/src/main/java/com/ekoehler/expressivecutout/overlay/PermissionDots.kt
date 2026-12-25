@@ -50,6 +50,9 @@ private const val VERTICAL_DOT_GAP_FRACTION = 0.06f
 private const val DEAFEN_SIZE_FRACTION = 0.50f
 private const val VERTICAL_DEAFEN_SIZE_FRACTION = 0.30f
 
+/** Extra room on the deafen button's camera side, so it sits clear of the hole and is easier to hit. */
+private const val DEAFEN_CAMERA_SPACE_DP = 12f
+
 /** The deafen dot's two colours: green while the call is audible, red while it is deafened. */
 private val DEAFEN_OFF_COLOR = Color(0xFF19C337)
 private val DEAFEN_ON_COLOR = Color(0xFFE5484D)
@@ -126,7 +129,11 @@ internal fun permissionDotRowWidthDp(usage: PermissionUsage, heightDp: Int, vert
     val gapFraction = if (vertical) VERTICAL_DOT_GAP_FRACTION else DOT_GAP_FRACTION
     // The microphone's slot is the deafen button, wider than the dot it stands in for.
     val deafenFraction = if (vertical) VERTICAL_DEAFEN_SIZE_FRACTION else DEAFEN_SIZE_FRACTION
-    val deafenExtra = if (usage.microphone) heightDp * (deafenFraction - sizeFraction) else 0f
+    val deafenExtra = if (usage.microphone) {
+        heightDp * (deafenFraction - sizeFraction) + DEAFEN_CAMERA_SPACE_DP
+    } else {
+        0f
+    }
     val dots = count * heightDp * sizeFraction + deafenExtra
     // Each dot carries half a gap on each side, so one gap per dot.
     val gaps = count * heightDp * gapFraction
@@ -253,6 +260,8 @@ private fun DeafenButton(
     val gapFraction = if (small) VERTICAL_DOT_GAP_FRACTION else DOT_GAP_FRACTION
     val dotFraction = if (small) VERTICAL_DOT_SIZE_FRACTION else DOT_SIZE_FRACTION
     val areaFraction = if (vertical) VERTICAL_DEAFEN_SIZE_FRACTION else DEAFEN_SIZE_FRACTION
+    // Stuck to the camera (stacked at full size) the pill runs down the screen's side: no extra room.
+    val cameraSpace = if (vertical && fullSize) 0f else DEAFEN_CAMERA_SPACE_DP
     val description = stringResource(if (deafened) R.string.phone_undeafen else R.string.phone_deafen)
     AnimatedVisibility(
         visible = visible,
@@ -268,14 +277,16 @@ private fun DeafenButton(
                     if (vertical) Modifier.padding(vertical = gap)
                     else Modifier.padding(horizontal = gap)
                 )
-                .size((heightDp * areaFraction).dp)
+                .size(width = (heightDp * areaFraction + cameraSpace).dp, height = (heightDp * areaFraction).dp)
                 .clip(CircleShape)
                 .clickable(onClick = onToggle)
                 .semantics { contentDescription = description },
-            contentAlignment = Alignment.Center,
+            // The dot keeps its distance from the outer edge; the extra room is all on the camera side.
+            contentAlignment = Alignment.CenterEnd,
         ) {
             Box(
                 modifier = Modifier
+                    .padding(end = (heightDp * (areaFraction - dotFraction) / 2f).dp)
                     .size((heightDp * dotFraction).dp)
                     .clip(CircleShape)
                     .background(if (deafened) DEAFEN_ON_COLOR else DEAFEN_OFF_COLOR),

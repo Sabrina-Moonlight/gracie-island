@@ -775,7 +775,7 @@
     <string name="profile_coffee_title">Offrez-moi un café</string>
     <string name="profile_coffee_subtitle">Soutenir le développeur</string>
     <string name="profile_coffee_url">https://buymeacoffee.com/evankoe</string>
-    <string name="music_progress_color_default">Par défaut (couleur du thème)</string>
+    <string name="music_progress_color_default">Par défaut (blanc)</string>
     <string name="widgets_customText_title">Texte personnalisé</string>
     <string name="widgets_spacer_title">Espace</string>
     <string name="widgets_spacer_flex_title">Flexible</string>

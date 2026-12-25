@@ -49,8 +49,8 @@ object AppIconColorExtractor {
     }
 
     /**
-     * The vivid dominant colour of an album cover, lifted so it stays readable as a thin ring on a
-     * dark island. Null when the cover has no usable pixels.
+     * The dominant colour of an album cover or photo, lifted so it stays readable as a thin ring on
+     * a dark island. Null when the cover has no usable pixels.
      */
     fun extractCoverColor(cover: androidx.compose.ui.graphics.ImageBitmap): Color? = runCatching {
         val source = cover.asAndroidBitmap()
@@ -63,12 +63,7 @@ object AppIconColorExtractor {
             }
             ) ?: return@runCatching null
         val small = Bitmap.createScaledBitmap(soft, 48, 48, true)
-        val dominant = extractDominantColor(small) ?: return@runCatching null
-        val hsv = FloatArray(3)
-        AndroidColor.colorToHSV(dominant, hsv)
-        // Too dark a colour vanishes against the black island, so lift it to a visible level.
-        if (hsv[2] < 0.6f) hsv[2] = 0.6f
-        Color(AndroidColor.HSVToColor(hsv))
+        extractDominantColor(small)?.let { Color(it) }
     }.getOrNull()
 
     /**
@@ -103,8 +98,10 @@ object AppIconColorExtractor {
     }
 
     /**
-     * Extracts the primary vibrant/dominant branding color from a [Bitmap].
-     * Saturated, vivid colors are scored higher than neutral/dark/white background pixels.
+     * The colour a person would name for a [Bitmap]: its strongest hue. Pixels are grouped by hue
+     * rather than by exact shade, so a gradient or a shaded area adds up instead of losing to a small
+     * flat patch. Only the inscribed circle counts, which is what the round badge shows. A picture
+     * with next to no colour (black and white logos and photos) gives a neutral light grey.
      */
     private fun extractDominantColor(bitmap: Bitmap): Int? {
         val width = bitmap.width
@@ -112,61 +109,62 @@ object AppIconColorExtractor {
         val pixels = IntArray(width * height)
         bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
 
-        var bestColor: Int? = null
-        var highestScore = -1f
-
-        // Count color occurrences bucketed by quantized RGB (4-bits per channel -> 4096 bins)
-        val buckets = mutableMapOf<Int, Int>()
-        val representativeColors = mutableMapOf<Int, LongArray>() // [rSum, gSum, bSum]
-
+        val weights = FloatArray(HUE_BINS)
+        val reds = FloatArray(HUE_BINS)
+        val greens = FloatArray(HUE_BINS)
+        val blues = FloatArray(HUE_BINS)
         val hsv = FloatArray(3)
-        for (pixel in pixels) {
-            val alpha = AndroidColor.alpha(pixel)
-            if (alpha < 100) continue // Skip transparent pixels
+        val radius = minOf(width, height) / 2f
+        var visible = 0
+        var colourful = 0
 
-            val r = AndroidColor.red(pixel)
-            val g = AndroidColor.green(pixel)
-            val b = AndroidColor.blue(pixel)
-
-            val qr = (r shr 4)
-            val qg = (g shr 4)
-            val qb = (b shr 4)
-            val key = (qr shl 8) or (qg shl 4) or qb
-
-            buckets[key] = (buckets[key] ?: 0) + 1
-            val sums = representativeColors.getOrPut(key) { LongArray(3) }
-            sums[0] += r.toLong()
-            sums[1] += g.toLong()
-            sums[2] += b.toLong()
-        }
-
-        if (buckets.isEmpty()) return null
-
-        for ((key, count) in buckets) {
-            val sums = representativeColors[key] ?: continue
-            val r = (sums[0] / count).toInt().coerceIn(0, 255)
-            val g = (sums[1] / count).toInt().coerceIn(0, 255)
-            val b = (sums[2] / count).toInt().coerceIn(0, 255)
-
-            AndroidColor.RGBToHSV(r, g, b, hsv)
-            val saturation = hsv[1] // 0.0 .. 1.0
-            val value = hsv[2] // 0.0 .. 1.0
-
-            // Score favoring saturated, well-lit colors over dull grays/whites/blacks
-            val saturationWeight = saturation * saturation * 4.0f + 0.1f
-            val brightnessWeight = when {
-                value < 0.15f -> 0.1f // too dark
-                value > 0.95f && saturation < 0.15f -> 0.1f // plain white/near white
-                else -> 1.0f
-            }
-
-            val score = count * saturationWeight * brightnessWeight
-            if (score > highestScore) {
-                highestScore = score
-                bestColor = AndroidColor.rgb(r, g, b)
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val dx = x + 0.5f - width / 2f
+                val dy = y + 0.5f - height / 2f
+                if (dx * dx + dy * dy > radius * radius) continue
+                val pixel = pixels[y * width + x]
+                if (AndroidColor.alpha(pixel) < 128) continue
+                visible++
+                AndroidColor.colorToHSV(pixel, hsv)
+                if (hsv[1] < MIN_SATURATION || hsv[2] < MIN_VALUE) continue
+                colourful++
+                val bin = (hsv[0] / (360f / HUE_BINS)).toInt().coerceIn(0, HUE_BINS - 1)
+                val weight = hsv[1] * hsv[1] * hsv[2]
+                weights[bin] += weight
+                reds[bin] += AndroidColor.red(pixel) * weight
+                greens[bin] += AndroidColor.green(pixel) * weight
+                blues[bin] += AndroidColor.blue(pixel) * weight
             }
         }
 
-        return bestColor
+        if (visible == 0) return null
+        if (colourful < visible * MIN_COLOURFUL_SHARE) return NEUTRAL_COLOR
+
+        // A hue can straddle two bins, so each one is judged together with its two neighbours.
+        fun around(bin: Int) = intArrayOf((bin + HUE_BINS - 1) % HUE_BINS, bin, (bin + 1) % HUE_BINS)
+        val best = (0 until HUE_BINS).maxBy { bin -> around(bin).fold(0f) { sum, i -> sum + weights[i] } }
+        var total = 0f
+        var r = 0f
+        var g = 0f
+        var b = 0f
+        for (i in around(best)) {
+            total += weights[i]
+            r += reds[i]
+            g += greens[i]
+            b += blues[i]
+        }
+
+        // Too dark a colour vanishes against the black island, so lift it to a visible level.
+        AndroidColor.RGBToHSV((r / total).toInt(), (g / total).toInt(), (b / total).toInt(), hsv)
+        if (hsv[2] < MIN_RESULT_VALUE) hsv[2] = MIN_RESULT_VALUE
+        return AndroidColor.HSVToColor(hsv)
     }
+
+    private const val HUE_BINS = 36
+    private const val MIN_SATURATION = 0.25f
+    private const val MIN_VALUE = 0.2f
+    private const val MIN_COLOURFUL_SHARE = 0.06f
+    private const val MIN_RESULT_VALUE = 0.65f
+    private const val NEUTRAL_COLOR = 0xFFCCCCCC.toInt()
 }

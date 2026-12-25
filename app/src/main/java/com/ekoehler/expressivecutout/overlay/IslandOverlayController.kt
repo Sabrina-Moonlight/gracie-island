@@ -65,6 +65,7 @@ import com.ekoehler.expressivecutout.data.BehaviourPreferences
 import com.ekoehler.expressivecutout.data.BehaviourSettings
 import com.ekoehler.expressivecutout.data.CenterShortcut
 import com.ekoehler.expressivecutout.data.EmptyClickAction
+import com.ekoehler.expressivecutout.data.asHiddenEmptyCutout
 import com.ekoehler.expressivecutout.data.GlobalAction
 import com.ekoehler.expressivecutout.data.HorizontalCutoutMode
 import com.ekoehler.expressivecutout.data.SatellitePosition
@@ -79,6 +80,7 @@ import com.ekoehler.expressivecutout.data.EmptyPillInfoPreferences
 import com.ekoehler.expressivecutout.data.EmptyPillInfoSettings
 import com.ekoehler.expressivecutout.data.IslandDimensions
 import com.ekoehler.expressivecutout.data.asEmptyInfoCutout
+import com.ekoehler.expressivecutout.data.widenedRightFor
 import com.ekoehler.expressivecutout.data.emptyInfoSideRoomDp
 import com.ekoehler.expressivecutout.events.BatteryBus
 import com.ekoehler.expressivecutout.events.CellBus
@@ -411,6 +413,9 @@ class IslandOverlayController(private val context: Context) {
     private var windowResizeJob: Job? = null
     private var cutoutWidthJob: Job? = null
     private val collapseTrigger = MutableStateFlow(0L)
+
+    /** Counts the taps that opened the bubble's event, see [onSatellitePromote]. */
+    private val openRequest = MutableStateFlow(0L)
 
     /**
      * The installed OnComputeInternalInsetsListener (a reflection Proxy), kept so it can be
@@ -816,6 +821,7 @@ class IslandOverlayController(private val context: Context) {
             }
             setContent {
                 val collapse by collapseTrigger.collectAsStateWithLifecycle()
+                val opening by openRequest.collectAsStateWithLifecycle()
                 val event by currentEvent.collectAsStateWithLifecycle()
                 val satellite by satelliteEvent.collectAsStateWithLifecycle()
                 val layout by layoutState.collectAsStateWithLifecycle()
@@ -874,6 +880,7 @@ class IslandOverlayController(private val context: Context) {
                             cameraLeftEdgeDp = cameraLeftDp,
                             forcedExpanded = effectiveForced,
                             collapseTrigger = collapse,
+                            openRequest = opening,
                             isStickToCamera = isStickToCamera,
                             isRotation270 = rot270,
                             snapGeometry = snapGeometry,
@@ -895,8 +902,10 @@ class IslandOverlayController(private val context: Context) {
                             normalSwipeRight = behaviour.normalSwipeRight,
                             expandedSwipeLeft = behaviour.expandedSwipeLeft,
                             expandedSwipeRight = behaviour.expandedSwipeRight,
-                            showsWhenEmpty = behaviour.cutoutEnabled &&
-                                (behaviour.showsWhenEmpty || satellite?.media != null),
+                            showsWhenEmpty = behaviour.emptyPillActive ||
+                                (behaviour.cutoutEnabled && satellite?.media != null),
+                            showEmptyCutout = behaviour.showEmptyCutout || satellite?.media != null,
+                            hiddenEmptyWidthPercent = behaviour.hiddenEmptyWidthPercent,
                             emptyIcon = behaviour.showsWhenEmptyIcon.takeIf { behaviour.showsWhenEmptyShowIcon },
                             emptyIconColor = behaviour.showsWhenEmptyIconColor,
                             emptyInfo = emptyInfo,
@@ -961,7 +970,7 @@ class IslandOverlayController(private val context: Context) {
     private fun syncTouchable() {
         setTouchable(
             !previewPinned && (currentEvent.value != null || satelliteEvent.value != null ||
-                (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)),
+                (behaviourState.value.emptyPillActive)),
         )
     }
 
@@ -1210,6 +1219,11 @@ class IslandOverlayController(private val context: Context) {
      * with nothing to show it is the collapsed cutout, untouched.
      */
     private fun emptyPillCutout(collapsed: IslandDimensions): IslandDimensions {
+        val behaviour = behaviourState.value
+        // Music parked beside the pill needs a pill to sit next to, so it is drawn then.
+        if (!behaviour.showEmptyCutout && satelliteEvent.value?.media == null) {
+            return collapsed.asHiddenEmptyCutout(behaviour.hiddenEmptyWidthPercent)
+        }
         val info = emptyInfoState.value
         val sweData = SweData(
             CutoutNotificationListenerService.unreadCounts.value,
@@ -1217,12 +1231,23 @@ class IslandOverlayController(private val context: Context) {
             WifiBus.status.value,
             CellBus.status.value,
         )
-        if (!emptyPillHasItems(info, sweData)) return collapsed
+        val hasItems = emptyPillHasItems(info, sweData)
+        if (!hasItems && !PermissionUsageMonitor.usage.value.microphone) return collapsed
         val dotsEnabled = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
         val dotRoomDp = if (dotsEnabled) {
             emptyPillDotRoomDp(PermissionUsageMonitor.usage.value, collapsed.heightDp, permissionDotVerticalState.value)
         } else {
             0f
+        }
+        if (!hasItems) {
+            val needed = if (dotRoomDp > 0f && permissionDotPositionState.value != PermissionDotPosition.LEFT) {
+                permissionDotEndInsetDp(collapsed.heightDp) + permissionDotRowWidthDp(
+                    PermissionUsageMonitor.usage.value, collapsed.heightDp, permissionDotVerticalState.value,
+                )
+            } else {
+                0f
+            }
+            return collapsed.widenedRightFor(displayWidthDp.value, needed, cameraRightEdgeDp.value)
         }
         val onLeft = permissionDotPositionState.value == PermissionDotPosition.LEFT
         val dotsLeftDp = if (onLeft) dotRoomDp else 0f
@@ -1248,7 +1273,7 @@ class IslandOverlayController(private val context: Context) {
         // follow — the geometry flows above do the same by way of their own observers.
         scope.launch {
             PermissionUsageMonitor.usage
-                .map { it.count }
+                .map { it.count to it.microphone }
                 .distinctUntilChanged()
                 .collect { syncWindowSize() }
         }
@@ -1542,7 +1567,7 @@ class IslandOverlayController(private val context: Context) {
             publishCutoutWidth()
             setTouchable(
                 !previewPinned && (event != null || satelliteEvent.value != null ||
-                    (behaviour.showsWhenEmpty && behaviour.cutoutEnabled)),
+                    (behaviour.emptyPillActive)),
             )
         }
     }
@@ -1636,7 +1661,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun currentCutoutKind(): CutoutKind? {
         val shown = currentEvent.value != null || satelliteEvent.value != null ||
-            (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)
+            (behaviourState.value.emptyPillActive)
         return when {
             !shown -> null
             expanded -> CutoutKind.EXPANDED
@@ -2319,8 +2344,8 @@ class IslandOverlayController(private val context: Context) {
 
     /** The resting cutout is up: by the user's setting, or because music is parked beside it. */
     private fun restingPillShown(): Boolean =
-        behaviourState.value.cutoutEnabled &&
-            (behaviourState.value.showsWhenEmpty || satelliteEvent.value?.media != null)
+        behaviourState.value.emptyPillActive ||
+            (behaviourState.value.cutoutEnabled && satelliteEvent.value?.media != null)
 
     /** Empties the bubble and stops whatever was going to empty it. */
     private fun clearSatellite() {
@@ -2417,6 +2442,7 @@ class IslandOverlayController(private val context: Context) {
         forcedExpanded.value = null
         currentSystemEventType = null
         expanded = true
+        openRequest.value++
         currentEvent.value = bubble.copy(initiallyExpanded = true)
         armPillDismiss(bubbleDeadline)
         if (pill != null && satelliteAllowed(pill, bubble)) {
@@ -2610,7 +2636,7 @@ class IslandOverlayController(private val context: Context) {
                 syncMusicDock()
                 setTouchable(
                     !pinned && (currentEvent.value != null || satelliteEvent.value != null ||
-                        (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)),
+                        (behaviourState.value.emptyPillActive)),
                 )
                 syncWindowSize()
             }
@@ -3056,6 +3082,10 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun onEmptyClick() {
         val behaviour = behaviourState.value
+        if (behaviour.showsWhenEmptyClickAction == EmptyClickAction.OPEN_NOTIFICATIONS) {
+            CenterShortcutExecutor.execute(CenterShortcut.Global(GlobalAction.NOTIFICATIONS), context)
+            return
+        }
         if (behaviour.showsWhenEmptyClickAction != EmptyClickAction.OPEN_APP) return
         val packageName = behaviour.showsWhenEmptyClickPackage ?: return
         val launch = context.packageManager.getLaunchIntentForPackage(packageName)?.apply {

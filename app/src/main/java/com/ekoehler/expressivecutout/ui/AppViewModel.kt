@@ -801,6 +801,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         behaviourPreferences.setShowsWhenEmpty(enabled)
     }
 
+    fun setShowEmptyCutout(enabled: Boolean) = viewModelScope.launch {
+        behaviourPreferences.setShowEmptyCutout(enabled)
+    }
+
+    fun setHiddenEmptyWidthPercent(percent: Int) = viewModelScope.launch {
+        behaviourPreferences.setHiddenEmptyWidthPercent(percent)
+    }
+
     fun setShowsWhenEmptyShowIcon(enabled: Boolean) = viewModelScope.launch {
         behaviourPreferences.setShowsWhenEmptyShowIcon(enabled)
     }
@@ -1274,6 +1282,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setMusicShowProgress(enabled: Boolean) = viewModelScope.launch {
         musicTilePreferences.setShowProgress(enabled)
+    }
+
+    fun setMusicProgressColor(color: CutoutColor?) = viewModelScope.launch {
+        musicTilePreferences.setProgressColor(color)
     }
 
     fun setMusicMiniPlayer(enabled: Boolean) = viewModelScope.launch {
