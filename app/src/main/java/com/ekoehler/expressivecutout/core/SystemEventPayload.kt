@@ -19,4 +19,6 @@ data class SystemEventPayload(
     val iconBitmap: Bitmap? = null,
     /** A live, measurable progress (a running download); drawn as the ring on the pill's trailing edge. */
     val progress: ProgressData? = null,
+    /** The app behind the event (a download's), so the island can wear its icon colour. */
+    val sourcePackage: String? = null,
 )

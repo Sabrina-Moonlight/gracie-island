@@ -759,7 +759,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                 val progress = measured ?: ProgressData(isIndeterminate = true, title = download.fileName)
                 val lastPercent = downloadPercents.put(sbn.key, percent)
                 if (previous != DownloadNotificationParser.State.IN_PROGRESS || lastPercent != percent) {
-                    emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, download.fileName, progress)
+                    emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, sbn.packageName, download.fileName, progress)
                 }
             }
             DownloadNotificationParser.State.COMPLETE -> {
@@ -773,7 +773,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                         while (downloadCompletedAt.size > MAX_TRACKED_KEYS) {
                             downloadCompletedAt.remove(downloadCompletedAt.keys.first())
                         }
-                        emitDownloadEvent(SystemEventType.DOWNLOAD_COMPLETE, download.fileName)
+                        emitDownloadEvent(SystemEventType.DOWNLOAD_COMPLETE, sbn.packageName, download.fileName)
                     }
                 }
             }
@@ -790,7 +790,12 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         return Regex("(\\d{1,3})\\s?%").find(text)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 0..100 }
     }
 
-    private fun emitDownloadEvent(type: SystemEventType, fileName: String?, progress: ProgressData? = null) {
+    private fun emitDownloadEvent(
+        type: SystemEventType,
+        sourcePackage: String,
+        fileName: String?,
+        progress: ProgressData? = null,
+    ) {
         IslandEventBus.emit(
             CutoutSignal.System(
                 SystemEventPayload(
@@ -799,6 +804,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                     subtitle = fileName,
                     actionIntentAction = android.app.DownloadManager.ACTION_VIEW_DOWNLOADS,
                     progress = progress,
+                    sourcePackage = sourcePackage,
                 ),
             ),
         )

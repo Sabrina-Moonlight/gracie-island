@@ -141,6 +141,10 @@ data class IslandEvent(
     val packageName: String? = null,
     /** The primary branding color extracted from the posting app's default launcher icon, if any. */
     val appColor: Color? = null,
+    /** Icon, progress and status dot all share [primaryColor] (downloads). */
+    val singleColor: Boolean = false,
+    /** [colorOverride] was picked from the general settings, not set for this event. */
+    val autoColor: Boolean = false,
     /** Ring the notification badge with the same thin ring the album cover wears. */
     val badgeRing: Boolean = false,
     /**

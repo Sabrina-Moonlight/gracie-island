@@ -17,6 +17,7 @@ import com.ekoehler.expressivecutout.core.CutoutSignal
 import com.ekoehler.expressivecutout.core.DynamicTile
 import com.ekoehler.expressivecutout.core.SystemEventPayload
 import com.ekoehler.expressivecutout.core.SystemEventType
+import com.ekoehler.expressivecutout.data.AppColorFallback
 import com.ekoehler.expressivecutout.data.AppearanceSettings
 import com.ekoehler.expressivecutout.data.CutoutColor
 import com.ekoehler.expressivecutout.data.NotificationColorMode
@@ -114,7 +115,7 @@ class IconResolver(private val context: Context) {
             is CutoutSignal.Music -> signal.packageName
             is CutoutSignal.Call -> signal.packageName
             is CutoutSignal.Timer -> signal.packageName
-            is CutoutSignal.System -> null
+            is CutoutSignal.System -> signal.payload.sourcePackage
             is CutoutSignal.SystemEnded -> null
         }
         val appColor = packageName?.let { AppIconColorExtractor.extractAppColor(context, it) }
@@ -140,6 +141,8 @@ class IconResolver(private val context: Context) {
                 animatedIconLoop,
                 eventColorOverrides,
                 hotspot,
+                appColor,
+                appearance,
             )
             is CutoutSignal.Music -> resolveMusic(signal, signal.packageName, appColor, musicSettings)
             is CutoutSignal.Call -> resolveCall(signal, signal.packageName, appColor, phoneSettings)
@@ -450,8 +453,29 @@ class IconResolver(private val context: Context) {
         animatedIconLoop: Map<SystemEventType, Boolean>,
         eventColorOverrides: Map<SystemEventType, CutoutColor>,
         hotspot: HotspotCard?,
+        appColor: Color?,
+        appearance: AppearanceSettings,
     ): IslandEvent {
         val type = payload.type
+        // Downloads wear the colour the user picked (this event's, the progress bar's or the
+        // notification badge's), in every stage, instead of a fixed blue and green.
+        val isDownload = type == SystemEventType.DOWNLOAD_STARTED ||
+            type == SystemEventType.DOWNLOAD_COMPLETE
+        val downloadColor = if (!isDownload) null else {
+            val picked = eventColorOverrides[type]
+                ?: appearance.progressBarColor
+                ?: when (appearance.notificationColorMode) {
+                    NotificationColorMode.MATERIAL -> null
+                    NotificationColorMode.APP -> CutoutColor.AppIcon(AppColorFallback.DYNAMIC_THEME)
+                    NotificationColorMode.OTHER -> appearance.notificationCustomColor
+                }
+                ?: CutoutColor.Dynamic(if (dynamicEventColor) dynamicEventColorRole else DynamicRole.PRIMARY)
+            if (picked is CutoutColor.AppIcon && appColor != null) {
+                CutoutColor.Solid(appColor.toArgb().toLong() and 0xFFFFFFFFL)
+            } else {
+                picked
+            }
+        }
         // A user override always wins; otherwise events with an animation (charging / unlock) use it
         // when the "Animated icon" toggle is on — looping per the "Loop" toggle — and every other
         // event (or a disabled animation) falls back to the static default glyph.
@@ -497,7 +521,9 @@ class IconResolver(private val context: Context) {
             useThemeColor = dynamicEventColor,
             themeColorRole = dynamicEventColorRole,
             themeColorOpacity = dynamicEventColorOpacity,
-            colorOverride = eventColorOverrides[type],
+            colorOverride = downloadColor ?: eventColorOverrides[type],
+            singleColor = isDownload,
+            autoColor = isDownload && eventColorOverrides[type] == null,
             statusDotColor = statusColor,
             trailingText = trailingText,
             trailingTextColor = trailingTextColor,

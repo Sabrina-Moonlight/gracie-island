@@ -358,11 +358,6 @@ internal fun calculateExpandedNotificationHeightDp(
     return baseHeight
 }
 
-/**
- * Height of the music progress bar, matching Material 3's LinearProgressIndicator default track.
- */
-private const val MEDIA_PROGRESS_HEIGHT_DP = MEDIA_SEEK_HANDLE_HEIGHT_DP + MEDIA_TIME_HEIGHT_DP
-
 /** The seek bar's parts: the upright handle, the thick track it rides on and the times below. */
 private const val MEDIA_SEEK_HANDLE_HEIGHT_DP = 32
 private const val MEDIA_SEEK_HANDLE_WIDTH_DP = 3
@@ -371,6 +366,9 @@ private const val MEDIA_SEEK_GAP_DP = 4
 private const val MEDIA_SEEK_INNER_CORNER_DP = 2
 private const val MEDIA_SEEK_DOT_DP = 3
 private const val MEDIA_TIME_HEIGHT_DP = 16
+
+/** Total height of the music progress bar: the seek handle and the times below it. */
+private const val MEDIA_PROGRESS_HEIGHT_DP = MEDIA_SEEK_HANDLE_HEIGHT_DP + MEDIA_TIME_HEIGHT_DP
 
 /**
  * Breathing room above and below the progress bar, on top of the column's own row spacing. Without
@@ -2785,15 +2783,16 @@ private fun CollapsedContent(
         }
         // A download's ring sits on the trailing edge, opposite its icon.
         event.progressData?.takeIf { !isStickToCamera }?.let { progress ->
-            val (color, trackColor) = progressColors(progressBarColor)
+            val barColor = if (event.singleColor) event.primaryColor() else progressBarColor
+            val (color, trackColor) = progressColors(barColor)
             CollapsedProgressRing(
                 progress = progress,
                 heightDp = heightDp,
                 color = color,
                 trackColor = trackColor,
                 checkColor = when {
-                    progressBarColor == null -> MaterialTheme.colorScheme.onPrimary
-                    progressBarColor.luminance() > 0.5f -> Color.Black
+                    barColor == null -> MaterialTheme.colorScheme.onPrimary
+                    barColor.luminance() > 0.5f -> Color.Black
                     else -> Color.White
                 },
                 modifier = Modifier
@@ -2850,7 +2849,9 @@ private fun CollapsedContent(
         // Radiating status dot, just past the camera
         if (!isStickToCamera) {
             AnimatedStatusDot(
-                color = event.statusDotColor.takeIf { statusDotEnabled },
+                color = event.statusDotColor
+                    ?.let { if (event.singleColor) event.primaryColor() else it }
+                    .takeIf { statusDotEnabled },
                 sizeDp = (heightDp * STATUS_DOT_SIZE_FRACTION).dp,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
@@ -3555,8 +3556,10 @@ private fun ExpandedContent(
         relativeTime = relativeTime,
         showAppName = appearance.showSourceAppName,
         showTimestamp = appearance.showTimestamp,
-        appNameColor = appearance.appNameColor?.resolve(eventColor, eventColor) ?: event.accent,
-        timestampColor = appearance.timestampColor?.resolve(eventColor, eventColor) ?: event.accent,
+        appNameColor = appearance.appNameColor?.resolve(eventColor, eventColor)
+            ?: if (event.singleColor) eventColor else event.accent,
+        timestampColor = appearance.timestampColor?.resolve(eventColor, eventColor)
+            ?: if (event.singleColor) eventColor else event.accent,
     )
     val contentAlpha = if (expandProgress >= 1f) 1f else ((expandProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
     val contentWidthModifier = if (targetWidthDp > 36) {
@@ -3637,7 +3640,9 @@ private fun ExpandedContent(
                     defaultGlyph = appearance.badgeContentColor?.resolve(eventColor, eventColor),
                 )
                 AnimatedStatusDot(
-                    color = event.statusDotColor.takeIf { statusDotEnabled },
+                    color = event.statusDotColor
+                        ?.let { if (event.singleColor) event.primaryColor() else it }
+                        .takeIf { statusDotEnabled },
                     sizeDp = 8.dp,
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -3685,7 +3690,10 @@ private fun ExpandedContent(
                     }
 
                     val (progressBarColor, progressTrackColor) =
-                        progressColors(appearance.progressBarColor?.resolve(eventColor, eventColor))
+                        progressColors(
+                            if (event.singleColor) eventColor
+                            else appearance.progressBarColor?.resolve(eventColor, eventColor),
+                        )
                     var lastProgressData by remember { mutableStateOf(progressData) }
                     if (progressData != null) lastProgressData = progressData
                     AnimatedVisibility(visible = progressData != null && !progressData.isComplete) {
@@ -5969,8 +5977,9 @@ internal fun IconBadge(
 
         override != null -> {
             val tint = override.resolve()
-            badgeColor = tint.copy(alpha = 0.20f)
-            glyphColor = tint
+            // A download's automatic tint still yields to the user's own badge colours.
+            badgeColor = defaultContainer.takeIf { event.autoColor } ?: tint.copy(alpha = 0.20f)
+            glyphColor = defaultGlyph.takeIf { event.autoColor } ?: tint
         }
 
         event.useThemeColor -> {
