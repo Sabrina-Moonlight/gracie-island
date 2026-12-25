@@ -431,7 +431,7 @@ class IconResolver(private val context: Context) {
      */
     private fun isHangUpLabel(label: String): Boolean {
         val normalised = label.lowercase()
-        return HANG_UP_KEYWORDS.any { normalised.contains(it) }
+        return !normalised.contains("descolgar") && HANG_UP_KEYWORDS.any { normalised.contains(it) }
     }
 
     /**
@@ -440,6 +440,7 @@ class IconResolver(private val context: Context) {
      */
     private fun isAnswerLabel(label: String): Boolean {
         val normalised = label.lowercase()
+        if (normalised.contains("mensaje") || normalised.contains("message")) return false
         return ANSWER_KEYWORDS.any { normalised.contains(it) }
     }
 
@@ -617,14 +618,20 @@ class IconResolver(private val context: Context) {
             return 100
         }
         /** Lower-cased substrings that mark a call's end or decline action. */
-        val HANG_UP_KEYWORDS = listOf("hang up", "hangup", "hang-up", "end call", "decline", "reject")
+        val HANG_UP_KEYWORDS = listOf(
+            "hang up", "hangup", "hang-up", "end call", "decline", "reject",
+            "colgar", "cuelga", "finalizar", "terminar", "rechazar", "declinar", "cortar",
+        )
 
         /**
          * Lower-cased substrings marking an incoming call's answer/accept action, so the tile can
          * render it as the take-call button (mirrors HANG_UP_KEYWORDS; English covers the common
          * case).
          */
-        val ANSWER_KEYWORDS = listOf("answer", "accept", "pick up", "pickup", "take call")
+        val ANSWER_KEYWORDS = listOf(
+            "answer", "accept", "pick up", "pickup", "take call",
+            "contestar", "responder", "atender", "aceptar", "descolgar",
+        )
 
         /**
          * Lower-cased substrings marking a timer's reset/terminate action, so it can be tinted

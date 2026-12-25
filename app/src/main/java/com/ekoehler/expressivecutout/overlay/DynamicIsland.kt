@@ -760,22 +760,40 @@ fun DynamicIsland(
     } else {
         0f
     }
-    val emptyDotsLeftDp = if (permissionDotPosition == PermissionDotPosition.LEFT) emptyDotRoomDp else 0f
-    val emptyDotsRightDp = if (permissionDotPosition == PermissionDotPosition.LEFT) 0f else emptyDotRoomDp
+    // With the microphone lit the dots go right of the camera, whatever side the user picked.
+    val dotsSide = if (permissionUsage.microphone && cameraRightEdgeDp != null) {
+        PermissionDotPosition.RIGHT
+    } else {
+        permissionDotPosition
+    }
+    val emptyDotsLeftDp = if (dotsSide == PermissionDotPosition.LEFT) emptyDotRoomDp else 0f
+    val emptyDotsRightDp = if (dotsSide == PermissionDotPosition.LEFT) 0f else emptyDotRoomDp
     val emptyPillCutout = remember(
         collapsed, emptyInfo, unreadCounts, battery != null, wifi != null, cell != null, displayWidthDp,
         density, cameraRightEdgeDp, isStickToCamera, emptyDotsLeftDp, emptyDotsRightDp,
         showEmptyCutout, hiddenEmptyWidthPercent,
+        permissionUsage, permissionDotsEnabled, permissionDotsVertical,
     ) {
         if (!isStickToCamera && !showEmptyCutout) {
-            collapsed.asHiddenEmptyCutout(hiddenEmptyWidthPercent)
+            // The invisible pill still has to seat the microphone's button past the camera.
+            val hidden = collapsed.asHiddenEmptyCutout(hiddenEmptyWidthPercent)
+            if (permissionDotsEnabled && permissionUsage.microphone) {
+                hidden.widenedRightFor(
+                    displayWidthDp,
+                    permissionDotEndInsetDp(collapsed.heightDp) +
+                        permissionDotVisibleWidthDp(permissionUsage, collapsed.heightDp, permissionDotsVertical),
+                    cameraRightEdgeDp,
+                )
+            } else {
+                hidden
+            }
         } else if (isStickToCamera) {
             collapsed
         } else if (!emptyHasItems) {
             // Only the microphone's button asks for room here, and only on the right.
             val needed = if (emptyDotsRightDp > 0f) {
                 permissionDotEndInsetDp(collapsed.heightDp) +
-                    permissionDotRowWidthDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
+                    permissionDotVisibleWidthDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
             } else {
                 0f
             }
@@ -979,11 +997,6 @@ fun DynamicIsland(
     // The status dot sits on that same trailing edge, so the permission dots must make room for it too.
     val statusDotOnPill = !emptyPill && !isStickToCamera && !isTiny && !isCall && !isExpanded &&
         statusDotEnabled && (event ?: shownEvent)?.statusDotColor != null
-    // Left of the camera the dot sits beside the badge instead, so it no longer needs trailing room.
-    val dotOnLeft = statusDotSide == StatusDotSide.LEFT
-    val statusDotOnTrailing = statusDotOnPill && !dotOnLeft
-    val hasTrailingContent = !emptyPill &&
-        ((event ?: shownEvent)?.hasCollapsedTrailingContent() == true || statusDotOnTrailing)
 
 
     // With a bubble up, the pair shares the normal cutout's width rather than growing past it: the
@@ -1009,14 +1022,30 @@ fun DynamicIsland(
     val pillLeftBaseDp = dims.offsetXDp + satelliteShiftDp -
         (displayWidthExactDp * dims.widthPercent / 100f - satelliteSplitDp) / 2f
     val pillRightBaseDp = pillLeftBaseDp + (displayWidthExactDp * dims.widthPercent / 100f - satelliteSplitDp)
+    // The status dot takes whichever side of the camera has room for it; with room on both (or on
+    // neither) it keeps the side the user chose.
+    val dotOnLeft = statusDotPrefersLeft(
+        configuredLeft = statusDotSide == StatusDotSide.LEFT,
+        pillLeftDp = pillLeftBaseDp,
+        pillRightDp = pillRightBaseDp,
+        cameraLeftEdgeDp = cameraLeftEdgeDp,
+        cameraRightEdgeDp = cameraRightEdgeDp,
+        heightDp = collapsed.heightDp,
+        usage = permissionUsage,
+        vertical = permissionDotsVertical,
+        contentWidthDp = (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f,
+    )
+    val statusDotOnTrailing = statusDotOnPill && !dotOnLeft
+    val hasTrailingContent = !emptyPill &&
+        ((event ?: shownEvent)?.hasCollapsedTrailingContent() == true || statusDotOnTrailing)
     // The dots go on the side the user chose, unless that side has less room than the other: then
     // they use the free black space on the other side instead of growing the pill. Only when
     // neither side has room does the pill grow (on both sides, see below).
     val permissionDotsOnLeft = if (emptyDotRoomDp > 0f) {
         // Widgets on the resting pill already made room on the configured side.
-        permissionDotPosition == PermissionDotPosition.LEFT
+        dotsSide == PermissionDotPosition.LEFT
     } else permissionDotsOnLeftSide(
-        configuredLeft = permissionDotPosition == PermissionDotPosition.LEFT,
+        configuredLeft = dotsSide == PermissionDotPosition.LEFT,
         usage = permissionUsage,
         heightDp = collapsed.heightDp,
         vertical = permissionDotsVertical,
@@ -1071,40 +1100,56 @@ fun DynamicIsland(
         if (dotOnLeft) {
             statusDotLeadingGrowthDp(pillLeftEdgeDp, cameraLeftEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp)
         } else {
+            // Anything already on the trailing edge takes its room before the dot does.
+            val contentDp = (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f
             statusDotTrailingGrowthDp(
-                pillLeftEdgeDp, pillRightEdgeDp, cameraRightEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp,
+                pillLeftEdgeDp,
+                pillRightEdgeDp + collapsedTrailingGrowthDp - collapsedTrailingInsetDp -
+                    trailingContentRoomDp(contentDp, collapsed.heightDp),
+                cameraRightEdgeDp,
+                collapsed.heightDp,
+                collapsedLeadingInsetDp,
             )
         }
     } else {
         0
     }
-    val dotStartDp = statusDotStartDp(
-        pillLeftEdgeDp, cameraRightEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp,
-    )
-    // Trailing text (the battery percentage) must not sit under the camera: the pill widens on both
-    // sides, staying centred, until the text starts past the hole.
+    // Nothing may sit under the camera. The pill first uses the room it already has; if something
+    // still doesn't fit, it widens by the same amount on both sides so it stays centred.
     val textGrowthDp = if (!emptyPill && !isStickToCamera && !isTiny && !isCall && !isExpanded) {
-        maxOf(
-            trailingTextGrowthDp(
-                pillRightBaseDp,
-                cameraRightEdgeDp,
+        val contentDp = (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f
+        val contentGrowthDp = cameraSideGrowthDp(
+            pillLeftBaseDp,
+            pillRightBaseDp,
+            cameraLeftEdgeDp,
+            cameraRightEdgeDp,
+            collapsed.heightDp,
+            collapsedLeadingInsetDp,
+            // Content beside the dots is pushed inwards by them.
+            if (contentDp > 0f) contentDp + collapsedTrailingInsetDp - collapsedTrailingGrowthDp else 0f,
+        )
+        val micGrowthDp = if (showPermissionDots) {
+            micDotGrowthDp(
+                permissionUsage,
                 collapsed.heightDp,
-                (event ?: shownEvent)?.collapsedTrailingTextLength() ?: 0,
-            ),
-            // Whatever the pill draws, the camera never covers it: widens only if it doesn't fit.
-            cameraClearGrowthDp(
-                pillLeftBaseDp,
-                pillRightBaseDp,
+                permissionDotsVertical,
+                pillRightBaseDp + collapsedTrailingGrowthDp,
                 cameraLeftEdgeDp,
                 cameraRightEdgeDp,
-                collapsed.heightDp,
-                collapsedLeadingInsetDp,
-                (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f,
-            ),
-        )
+            )
+        } else {
+            0
+        }
+        // The status dot's own growth already widens the pill, so only what goes beyond it is added.
+        (maxOf(contentGrowthDp, micGrowthDp) - statusDotGrowthDp).coerceAtLeast(0)
     } else {
         0
     }
+    val dotStartDp = statusDotStartDp(
+        // The dot is placed from the left edge of the pill as it ends up, growth included.
+        pillLeftEdgeDp - statusDotGrowthDp - textGrowthDp, cameraRightEdgeDp, collapsed.heightDp,
+        collapsedLeadingInsetDp,
+    )
     val targetWidth = if (isStickToCamera) collapsed.heightDp.dp
         else (displayWidthExactDp * dims.widthPercent / 100f).dp + (collapsedTrailingGrowthDp * 2).dp +
             (statusDotGrowthDp * 2).dp + (textGrowthDp * 2).dp - satelliteSplitDp.dp
@@ -1117,7 +1162,10 @@ fun DynamicIsland(
     val dotTrailingStartDp = maxOf(
         dotStartDp,
         width.value - collapsedTrailingInsetDp - collapsed.heightDp * COLLAPSED_BADGE_INSET_FRACTION -
-            statusDotBoxDp(collapsed.heightDp),
+            statusDotBoxDp(collapsed.heightDp) - trailingContentRoomDp(
+            (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f,
+            collapsed.heightDp,
+        ),
     )
     // Left of the camera the dot sits between the badge and the hole. The pill grows evenly on both
     // sides around its centre, so its drawn left edge follows the animated width; the dot stays as
@@ -2442,7 +2490,8 @@ internal fun statusDotLeadingGrowthDp(
     heightDp: Int,
     leadingInsetDp: Int,
 ): Int {
-    if (cameraLeftEdgeDp == null) return 0
+    // A camera well away from the pill (a corner hole) covers nothing, so there is nothing to clear.
+    if (cameraLeftEdgeDp == null || cameraLeftEdgeDp < pillLeftEdgeDp - heightDp) return 0
     val dotEnd = pillLeftEdgeDp + statusDotMinStartDp(heightDp, leadingInsetDp) + statusDotBoxDp(heightDp)
     return kotlin.math.ceil(dotEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP)).coerceAtLeast(0f).toInt()
 }
@@ -2508,47 +2557,11 @@ internal fun IslandEvent.collapsedTrailingTextLength(): Int {
 }
 
 /**
- * How far the collapsed pill has to grow on EACH side so its trailing text starts past the camera
- * hole instead of underneath it. Zero when it already fits, or when the device reports no cutout.
- * The pill grows on both sides so it stays centred where it was.
- *
- * Shared by [DynamicIsland]'s drawing and the overlay's window sizing.
- *
- * @param pillRightEdgeDp the pill's trailing edge before growing, WITHOUT any width added for the
- *   permission dots (that width pushes the text's end padding by the same amount, so it cancels).
- * @param cameraRightEdgeDp the camera's right edge, from the screen's horizontal centre.
+ * How far the collapsed pill has to grow on EACH side to keep what it draws off the camera: the
+ * larger of what the left and the right lack, so the pill stays centred. Zero when both already fit
+ * in the room it has, or when it doesn't reach the camera at all.
  */
-internal fun trailingTextGrowthDp(
-    pillRightEdgeDp: Float,
-    cameraRightEdgeDp: Float?,
-    heightDp: Int,
-    textLength: Int,
-): Int {
-    if (cameraRightEdgeDp == null || textLength <= 0) return 0
-    val textWidth = textLength * heightDp * TRAILING_TEXT_SIZE_FRACTION * TRAILING_TEXT_CHAR_WIDTH_EM
-    val textStart = pillRightEdgeDp - heightDp * COLLAPSED_TRAILING_INSET_FRACTION - textWidth
-    return kotlin.math.ceil(cameraRightEdgeDp + STATUS_DOT_CAMERA_GAP_DP - textStart)
-        .coerceAtLeast(0f).toInt()
-}
-
-/**
- * How far the collapsed pill has to grow on EACH side so nothing it draws ends up under the camera
- * hole, whatever width the user chose: the badge (and any dots beside it) must end before the hole's
- * left edge, and the trailing content (timer, progress ring, music button, text) must start past its
- * right edge. Zero when everything already fits, or when the device reports no cutout, so the pill
- * only widens when it has to and otherwise keeps using its own empty space.
- *
- * Shared by [DynamicIsland]'s drawing and the overlay's window sizing.
- *
- * @param pillLeftBaseDp the pill's leading edge at the width the user chose, from the screen's centre.
- * @param pillRightBaseDp the pill's trailing edge at that width, from the same centre.
- * @param cameraLeftEdgeDp the camera's left edge, from the same centre (negative to the left).
- * @param cameraRightEdgeDp the camera's right edge, from the same centre.
- * @param leadingInsetDp room taken beside the badge on the leading side, see [statusDotMinStartDp].
- * @param trailingContentWidthDp see [collapsedTrailingContentWidthDp] (without the status dot, which
- *   grows the pill on its own).
- */
-internal fun cameraClearGrowthDp(
+internal fun cameraSideGrowthDp(
     pillLeftBaseDp: Float,
     pillRightBaseDp: Float,
     cameraLeftEdgeDp: Float?,
@@ -2558,16 +2571,75 @@ internal fun cameraClearGrowthDp(
     trailingContentWidthDp: Float,
 ): Int {
     if (cameraLeftEdgeDp == null || cameraRightEdgeDp == null) return 0
+    if (cameraRightEdgeDp <= pillLeftBaseDp || cameraLeftEdgeDp >= pillRightBaseDp) return 0
     val leadingEnd = pillLeftBaseDp +
         heightDp * (COLLAPSED_BADGE_INSET_FRACTION + BADGE_SIZE_FRACTION) + leadingInsetDp
-    val leftNeed = leadingEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP)
-    val rightNeed = if (trailingContentWidthDp > 0f) {
-        val trailingStart = pillRightBaseDp - heightDp * COLLAPSED_TRAILING_INSET_FRACTION - trailingContentWidthDp
-        cameraRightEdgeDp + STATUS_DOT_CAMERA_GAP_DP - trailingStart
+    val left = kotlin.math.ceil(leadingEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP))
+        .coerceAtLeast(0f).toInt()
+    val trailingStart = pillRightBaseDp - heightDp * COLLAPSED_TRAILING_INSET_FRACTION - trailingContentWidthDp
+    val right = if (trailingContentWidthDp > 0f) {
+        kotlin.math.ceil(cameraRightEdgeDp + STATUS_DOT_CAMERA_GAP_DP - trailingStart).coerceAtLeast(0f).toInt()
+    } else {
+        0
+    }
+    return maxOf(left, right)
+}
+
+/** The room trailing content [contentWidthDp] wide takes from the pill's edge; none without content. */
+internal fun trailingContentRoomDp(contentWidthDp: Float, heightDp: Int): Float =
+    if (contentWidthDp > 0f) contentWidthDp + heightDp * COLLAPSED_TRAILING_INSET_FRACTION else 0f
+
+/**
+ * Whether the status dot goes left of the camera: the side that needs less growth to seat it, and
+ * the side the user chose ([configuredLeft]) when both need the same or the camera isn't measured.
+ */
+internal fun statusDotPrefersLeft(
+    configuredLeft: Boolean,
+    pillLeftDp: Float,
+    pillRightDp: Float,
+    cameraLeftEdgeDp: Float?,
+    cameraRightEdgeDp: Float?,
+    heightDp: Int,
+    usage: PermissionUsage,
+    vertical: Boolean,
+    contentWidthDp: Float,
+): Boolean {
+    if (cameraLeftEdgeDp == null || cameraRightEdgeDp == null) return configuredLeft
+    // A lit microphone keeps its button on the right, which takes room there too.
+    val micDp = if (usage.microphone) {
+        permissionDotEndInsetDp(heightDp) + permissionDotVisibleWidthDp(usage, heightDp, vertical)
     } else {
         0f
     }
-    return kotlin.math.ceil(maxOf(leftNeed, rightNeed)).coerceAtLeast(0f).toInt()
+    val leftNeed = statusDotLeadingGrowthDp(pillLeftDp, cameraLeftEdgeDp, heightDp, 0)
+    val rightNeed = statusDotTrailingGrowthDp(
+        pillLeftDp,
+        pillRightDp - micDp - trailingContentRoomDp(contentWidthDp, heightDp),
+        cameraRightEdgeDp,
+        heightDp,
+        0,
+    )
+    return if (leftNeed == rightNeed) configuredLeft else leftNeed < rightNeed
+}
+
+/**
+ * How far the pill has to grow to the right so the microphone's button (and the dots beside it) sits
+ * wholly past the camera. Zero with the microphone off, no measured camera, or room enough already.
+ */
+internal fun micDotGrowthDp(
+    usage: PermissionUsage,
+    heightDp: Int,
+    vertical: Boolean,
+    pillRightDp: Float,
+    cameraLeftEdgeDp: Float?,
+    cameraRightEdgeDp: Float?,
+): Int {
+    if (!usage.microphone || cameraLeftEdgeDp == null || cameraRightEdgeDp == null) return 0
+    // A camera beyond the pill's end covers nothing.
+    if (cameraLeftEdgeDp >= pillRightDp) return 0
+    val room = permissionDotEndInsetDp(heightDp) + permissionDotVisibleWidthDp(usage, heightDp, vertical)
+    return kotlin.math.ceil(cameraRightEdgeDp + STATUS_DOT_CAMERA_GAP_DP + room - pillRightDp)
+        .coerceAtLeast(0f).toInt()
 }
 
 /**
@@ -2600,8 +2672,8 @@ internal fun permissionDotsOnLeftSide(
     val dotsEnd = pillLeftBaseDp + permissionDotStartInsetDp(heightDp) +
         permissionDotRowWidthDp(usage, heightDp, vertical)
     val needLeft = (dotsEnd - (cameraLeftEdgeDp - STATUS_DOT_CAMERA_GAP_DP)).coerceAtLeast(0f)
-    // Only the right side can grow, and the deafen button must never end up under the camera.
-    if (usage.microphone && needLeft > 0f) return false
+    // The deafen button is drawn to sit right of the camera, and only that side can grow for it.
+    if (usage.microphone) return false
     return if (configuredLeft) needLeft <= needRight else needLeft < needRight
 }
 
@@ -2619,12 +2691,17 @@ internal fun IslandEvent.collapsedTrailingContentWidthDp(heightDp: Int, statusDo
         width = maxOf(width, collapsedTrailingTextLength() * charWidth)
     }
     if (progressData != null) width = maxOf(width, heightDp * PROGRESS_RING_SIZE_FRACTION)
+    // The hotspot's connected-device count is drawn there too.
+    if (timer == null && progressData == null && hotspot?.badge != null) {
+        width = maxOf(width, HOTSPOT_COUNT_CHARS * charWidth)
+    }
     if (statusDotShown) width = maxOf(width, statusDotBoxDp(heightDp))
     return width
 }
 
 /** The most characters the timer's remaining time is expected to take ("1:02:03"). */
 private const val TIMER_TEXT_CHARS = 7
+private const val HOTSPOT_COUNT_CHARS = 2
 
 /**
  * The width the collapsed pill already has free between the camera hole and its trailing content,

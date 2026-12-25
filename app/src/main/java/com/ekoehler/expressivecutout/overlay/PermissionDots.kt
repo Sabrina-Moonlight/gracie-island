@@ -104,7 +104,7 @@ internal fun permissionDotTrailingInsetDp(
 ): Int {
     if (usage.count == 0) return 0
     val room = permissionDotEndInsetDp(heightDp) +
-        permissionDotRowWidthDp(usage, heightDp, vertical) +
+        permissionDotVisibleWidthDp(usage, heightDp, vertical) +
         heightDp * DOT_GAP_FRACTION
     return (room - heightDp * COLLAPSED_TRAILING_INSET_FRACTION).coerceAtLeast(0f).roundToInt()
 }
@@ -138,6 +138,20 @@ internal fun permissionDotRowWidthDp(usage: PermissionUsage, heightDp: Int, vert
     // Each dot carries half a gap on each side, so one gap per dot.
     val gaps = count * heightDp * gapFraction
     return (dots + gaps).roundToInt()
+}
+
+/**
+ * The part of [permissionDotRowWidthDp] that is actually seen, measured from the row's trailing end:
+ * without the deafen button's invisible tap area on its camera side. Room is reserved for this only,
+ * so the pill doesn't widen for space that draws nothing.
+ */
+internal fun permissionDotVisibleWidthDp(usage: PermissionUsage, heightDp: Int, vertical: Boolean = false): Int {
+    val width = permissionDotRowWidthDp(usage, heightDp, vertical)
+    if (!usage.microphone) return width
+    val dotFraction = if (vertical) VERTICAL_DOT_SIZE_FRACTION else DOT_SIZE_FRACTION
+    val areaFraction = if (vertical) VERTICAL_DEAFEN_SIZE_FRACTION else DEAFEN_SIZE_FRACTION
+    val unseen = DEAFEN_CAMERA_SPACE_DP + heightDp * (areaFraction - dotFraction) / 2f
+    return (width - unseen).roundToInt().coerceAtLeast(0)
 }
 
 /**
