@@ -28,6 +28,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -98,6 +100,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -116,6 +119,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -126,6 +130,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
@@ -280,6 +286,15 @@ private const val SWIPE_TO_CAMERA_THRESHOLD_DP = 64
 
 /** How long the "reply sent" confirmation stays on screen before the reply is dispatched. */
 private const val REPLY_SENT_FEEDBACK_MS = 900L
+
+/** The least time an open music player stays up after it was last touched. */
+private const val PLAYER_IN_USE_COLLAPSE_MS = 5_000L
+
+/** How long the bar holds the spot just picked while the player catches up. */
+private const val SEEK_SETTLE_MS = 1_500L
+
+/** Tells the island a finger is on the progress bar, so it must not close meanwhile. */
+private val LocalScrubbingChange = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
 
 /** Time for the rotating album art to complete one full turn. */
 private const val ALBUM_SPIN_MS = 8000
@@ -569,6 +584,10 @@ fun DynamicIsland(
     val tapExpandedState = remember(shownEvent?.id, forcedExpanded) { mutableStateOf(initialExpandedState) }
     var tapExpanded by tapExpandedState
     var centerInteraction by remember { mutableStateOf(0) }
+    // Set once the open music player has been touched: the user is busy picking a song.
+    var playerTouched by remember(shownEvent?.id) { mutableStateOf(false) }
+    var scrubbing by remember { mutableStateOf(false) }
+    val onScrubbingChange = remember { { active: Boolean -> scrubbing = active } }
     var replyingTo by remember(shownEvent?.id) { mutableStateOf<IslandAction?>(null) }
     val replying = replyingTo != null
     var sentReply by remember(shownEvent?.id) { mutableStateOf<Pair<IslandAction, String>?>(null) }
@@ -643,9 +662,15 @@ fun DynamicIsland(
 
     // Collapsing mid-swipe would shrink the island while it is translated aside, leaving a stray
     // half-faded pill on the edge of the screen; the timer restarts once it springs back.
-    LaunchedEffect(tapExpanded, forcedExpanded, autoCollapse, autoCollapseMs, replying, confirmingSent, centerInteraction, sliding) {
-        if (forcedExpanded == null && tapExpanded && autoCollapse && !replying && !confirmingSent && !sliding) {
-            delay(autoCollapseMs)
+    val latestMusicExpanded by rememberUpdatedState(isExpanded && shownEvent?.media != null)
+    LaunchedEffect(isExpanded) {
+        if (!isExpanded) playerTouched = false
+    }
+
+    LaunchedEffect(tapExpanded, forcedExpanded, autoCollapse, autoCollapseMs, replying, confirmingSent, centerInteraction, sliding, scrubbing) {
+        if (forcedExpanded == null && tapExpanded && autoCollapse && !replying && !confirmingSent && !sliding && !scrubbing) {
+            // Every touch restarts this, and a player in use waits longer so a song can be judged.
+            delay(if (playerTouched) maxOf(autoCollapseMs, PLAYER_IN_USE_COLLAPSE_MS) else autoCollapseMs)
             tapExpanded = false
         }
     }
@@ -922,7 +947,7 @@ fun DynamicIsland(
     // pill gives up the bubble's diameter plus the gap, and the two together still span exactly the
     // width the user chose. Both the width and the offset below animate, so the pill visibly makes
     // room rather than jumping.
-    val satelliteSharing = satellite != null && !isExpanded && !isCall && !isStickToCamera &&
+    val satelliteSharing = satellite != null && !isExpanded && (!isCall || emptyPill) && !isStickToCamera &&
         !isTiny
     val satelliteSplitDp = if (satelliteSharing) collapsed.heightDp + SATELLITE_GAP_DP else 0
     // The pair stays centred on the span the pill had to itself, so the pill's own centre steps away
@@ -1254,7 +1279,10 @@ fun DynamicIsland(
         lastHasEvent = hasEvent
     }
 
-    CompositionLocalProvider(LocalActionButtonAnimation provides actionButtonAnimation) {
+    CompositionLocalProvider(
+        LocalActionButtonAnimation provides actionButtonAnimation,
+        LocalScrubbingChange provides onScrubbingChange,
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1410,6 +1438,10 @@ fun DynamicIsland(
                                 0
                             },
                             onToCamera = onSwipeToCamera,
+                            musicPill = shownEvent?.media != null && !isExpanded && forcedExpanded == null,
+                            onSkipped = {
+                                if (vibrateOnTap) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
                         ),
                     shape = islandShape,
                     appearance = appearance,
@@ -1428,6 +1460,20 @@ fun DynamicIsland(
                             tiny = isTiny,
                         ),
                         animationSpec = tween(scaled(150)),
+                        // Watches presses on the open music player without taking them from its buttons.
+                        modifier = Modifier.pointerInput(shownEvent?.id) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val pointer = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (pointer.type == PointerEventType.Press) {
+                                        if (latestMusicExpanded) {
+                                            playerTouched = true
+                                            centerInteraction++
+                                        }
+                                    }
+                                }
+                            }
+                        },
                         label = "islandContent"
                     ) { content ->
                         if (content.emptyPill) {
@@ -1535,6 +1581,8 @@ fun DynamicIsland(
                                     CollapsedContent(
                                         event = e,
                                         heightDp = collapsed.heightDp,
+                                        progressBarColor = appearance.progressBarColor
+                                            ?.resolve(e.primaryColor(), e.primaryColor()),
                                         isStickToCamera = isStickToCamera,
                                         trailingInsetDp = collapsedTrailingInsetDp,
                                         stickButtonTopInsetDp = stickDotsRoomDp.value.toInt(),
@@ -1847,7 +1895,11 @@ private fun Modifier.islandSwipeToDismiss(
     onDismiss: () -> Unit,
     cameraDirection: Int = 0,
     onToCamera: (() -> Unit)? = null,
-): Modifier = pointerInput(forcedExpanded, leftAction, rightAction, replying, emptyPill, event?.id, cameraDirection) {
+    musicPill: Boolean = false,
+    onSkipped: () -> Unit = {},
+): Modifier = pointerInput(
+    forcedExpanded, leftAction, rightAction, replying, emptyPill, event?.id, cameraDirection, musicPill,
+) {
     // In landscape a swipe toward the camera (-1 left, 1 right) hands the pill to [onToCamera]
     // instead of dismissing it. It is measured by how far the finger travelled, not by how far the
     // pill slid: the window hugs the pill, so the slide stops at the window's edge long before.
@@ -1856,16 +1908,24 @@ private fun Modifier.islandSwipeToDismiss(
     val dismissRight = rightAction == GestureAction.DISMISS && !emptyPill && forcedExpanded == null
     val allowLeft = dismissLeft || (camera && cameraDirection < 0)
     val allowRight = dismissRight || (camera && cameraDirection > 0)
-    if ((!allowLeft && !allowRight) || replying) return@pointerInput
+    if ((!allowLeft && !allowRight && !musicPill) || replying) return@pointerInput
 
     val threshold = SWIPE_DISMISS_THRESHOLD_DP.dp.toPx()
     val cameraThreshold = SWIPE_TO_CAMERA_THRESHOLD_DP.dp.toPx()
     var dragTotal = 0f
+    // Read when the finger lands: while music plays the swipe changes song instead of dismissing.
+    var skipping = false
     detectHorizontalDragGestures(
-        onDragStart = { dragTotal = 0f },
+        onDragStart = {
+            dragTotal = 0f
+            skipping = musicPill && canSkipBySwipe()
+        },
         onDragEnd = {
             val x = dismissOffsetX.value
-            if (camera && dragTotal * cameraDirection >= cameraThreshold) {
+            // Toward the camera in landscape still sticks the pill to it.
+            if (skipping && !(camera && dragTotal * cameraDirection > 0)) {
+                if (skipBySwipe(dragTotal, MUSIC_SKIP_THRESHOLD.toPx())) onSkipped()
+            } else if (camera && dragTotal * cameraDirection >= cameraThreshold) {
                 scope.launch { dismissOffsetX.snapTo(0f) }
                 onToCamera?.invoke()
             } else {
@@ -1885,6 +1945,11 @@ private fun Modifier.islandSwipeToDismiss(
         onDragCancel = { scope.launch { dismissOffsetX.animateTo(0f) } },
     ) { change, dragAmount ->
         dragTotal += dragAmount
+        // A skipping swipe leaves the pill in place, so no dismiss fade or backdrop shows.
+        if (skipping && !(camera && dragTotal * cameraDirection > 0)) {
+            change.consume()
+            return@detectHorizontalDragGestures
+        }
         val next = (dismissOffsetX.value + dragAmount).let {
             when {
                 !allowLeft -> it.coerceAtLeast(0f)
@@ -2038,7 +2103,11 @@ fun IslandPreview(
                 },
             )
         } else {
-            CollapsedContent(event, heightDp)
+            CollapsedContent(
+                event = event,
+                heightDp = heightDp,
+                progressBarColor = appearance.progressBarColor?.resolve(eventPrimaryColor, eventPrimaryColor),
+            )
         }
     }
 }
@@ -2505,6 +2574,7 @@ internal fun IslandEvent.collapsedTrailingContentWidthDp(heightDp: Int, statusDo
     if (timer == null && progressData == null && !(media?.rightButton == true)) {
         width = maxOf(width, collapsedTrailingTextLength() * charWidth)
     }
+    if (progressData != null) width = maxOf(width, heightDp * PROGRESS_RING_SIZE_FRACTION)
     if (statusDotShown) width = maxOf(width, statusDotBoxDp(heightDp))
     return width
 }
@@ -2607,6 +2677,7 @@ internal fun EventBadge(
 private fun CollapsedContent(
     event: IslandEvent,
     heightDp: Int,
+    progressBarColor: Color? = null,
     isStickToCamera: Boolean = false,
     trailingInsetDp: Int = 0,
     stickButtonTopInsetDp: Int = 0,
@@ -2666,7 +2737,24 @@ private fun CollapsedContent(
                 )
             }
         }
-        // A download or loading progress draws no ring on the collapsed pill: an empty circle says nothing.
+        // A download's ring sits on the trailing edge, opposite its icon.
+        event.progressData?.takeIf { !isStickToCamera }?.let { progress ->
+            val (color, trackColor) = progressColors(progressBarColor)
+            CollapsedProgressRing(
+                progress = progress,
+                heightDp = heightDp,
+                color = color,
+                trackColor = trackColor,
+                checkColor = when {
+                    progressBarColor == null -> MaterialTheme.colorScheme.onPrimary
+                    progressBarColor.luminance() > 0.5f -> Color.Black
+                    else -> Color.White
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
+            )
+        }
         rightButton?.let { action ->
             MediaNormalButton(
                 action = action,
@@ -4251,6 +4339,8 @@ private fun MediaExpandedContent(
                 bitmap = albumBackground,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                // Smooth scaling: the cover is stretched well past its own size here.
+                filterQuality = FilterQuality.High,
                 // The source wraps the blur, so frosted buttons sample the blurred cover, not the sharp one.
                 modifier = Modifier
                     .fillMaxSize()
@@ -4322,9 +4412,7 @@ private fun MediaExpandedContent(
             event.media?.takeIf { it.showProgress }?.let {
                 // The column's own row spacing alone leaves the bar crowded between the artwork row
                 // above and the transport controls below, so it gets a gap of its own on each side.
-                Box(modifier = Modifier.padding(vertical = MEDIA_PROGRESS_GAP_DP.dp)) {
-                    MediaProgressBar(progress = nowPlaying?.progress)
-                }
+                SeekableProgressBar(nowPlaying = nowPlaying)
             }
 
             event.media?.takeIf { it.showControls }?.let { media ->
@@ -4382,13 +4470,79 @@ private const val LIKE_BUTTON_SIZE_DP = 36
 private const val LIKE_ICON_SIZE_DP = 22
 
 /**
+ * The playback bar with tap and drag to seek. The gaps around the bar are part of its touch area,
+ * which leaves the card's height unchanged. A session that can't seek only shows progress.
+ */
+@Composable
+private fun SeekableProgressBar(nowPlaying: NowPlaying?) {
+    val progress = nowPlaying?.progress
+    val duration = progress?.durationMs?.takeIf { progress.seekable }
+    val latest by rememberUpdatedState(nowPlaying)
+    val onScrubbing by rememberUpdatedState(LocalScrubbingChange.current)
+    // Where the finger is, or was last let go; null shows the player's own position.
+    var picked by remember(nowPlaying?.packageName, nowPlaying?.title, duration) {
+        mutableStateOf<Float?>(null)
+    }
+    var dragging by remember { mutableStateOf(false) }
+    // The player takes a moment to report the new position; showing the old one would jump back.
+    LaunchedEffect(progress) {
+        if (!dragging) picked = null
+    }
+    LaunchedEffect(dragging, picked) {
+        if (!dragging && picked != null) {
+            delay(SEEK_SETTLE_MS)
+            picked = null
+        }
+    }
+
+    // Keyed on the track, so a song change mid-drag cancels instead of seeking the new one.
+    val gesture = if (duration == null) Modifier else Modifier.pointerInput(
+        nowPlaying?.packageName, nowPlaying?.title, duration,
+    ) {
+        awaitEachGesture {
+            // Every change is consumed so the island's own tap and swipe gestures stay out.
+            val down = awaitFirstDown()
+            down.consume()
+            var fraction = (down.position.x / size.width).coerceIn(0f, 1f)
+            picked = fraction
+            dragging = true
+            onScrubbing(true)
+            try {
+                while (true) {
+                    val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                    // Already consumed means something else took the gesture over: don't seek.
+                    if (change.isConsumed) {
+                        picked = null
+                        break
+                    }
+                    fraction = (change.position.x / size.width).coerceIn(0f, 1f)
+                    picked = fraction
+                    change.consume()
+                    if (!change.pressed) {
+                        latest?.transport?.seekTo((fraction * duration).toLong())
+                        break
+                    }
+                }
+            } finally {
+                dragging = false
+                onScrubbing(false)
+            }
+        }
+    }
+
+    Box(modifier = gesture.padding(vertical = MEDIA_PROGRESS_GAP_DP.dp)) {
+        MediaProgressBar(progress = progress, picked = picked)
+    }
+}
+
+/**
  * The music tile's playback bar. [MediaProgress] is an anchor rather than a live position — the
  * media session only republishes on a real change, never on a tick — so this drives its own clock
  * while playback runs and extrapolates from that anchor. A session that publishes no track length
  * (a live stream) gets the indeterminate bar instead, matching the notification tile's.
  */
 @Composable
-private fun MediaProgressBar(progress: MediaProgress?) {
+private fun MediaProgressBar(progress: MediaProgress?, picked: Float? = null) {
     val color = MUSIC_PLAYER_INK
     val trackColor = MUSIC_PLAYER_INK.copy(alpha = 0.3f)
 
@@ -4416,7 +4570,7 @@ private fun MediaProgressBar(progress: MediaProgress?) {
     }
 
     WavyProgressBar(
-        progress = fraction,
+        progress = picked ?: fraction,
         modifier = Modifier.fillMaxWidth(),
         waveColor = color,
         trackColor = trackColor,

@@ -174,6 +174,7 @@ enum class SystemEventType(
     WIFI_DISCONNECTED(Icons.Rounded.WifiOff, R.string.event_wifi_disconnected, 0xFFF87171),
     HEADPHONES_CONNECTED(Icons.Rounded.Headphones, R.string.event_headphones_connected, 0xFFA78BFA),
     HEADPHONES_DISCONNECTED(Icons.Rounded.HeadsetOff, R.string.event_headphones_disconnected, 0xFFF87171),
+    HEADPHONE_BATTERY(Icons.Rounded.Headphones, R.string.event_headphone_battery, 0xFFA78BFA),
     USB_MOUNTED(Icons.Rounded.Usb, R.string.event_usb_mounted, 0xFF38BDF8),
     USB_UNMOUNTED(Icons.Rounded.Usb, R.string.event_usb_unmounted, 0xFFF87171),
     DEVICE_LOCKED(Icons.Rounded.Lock, R.string.event_device_locked, 0xFFFACC15),

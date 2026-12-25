@@ -389,6 +389,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private var persistentEvent: IslandEvent? = null
     private var persistentType: SystemEventType? = null
+    private var headphonesLow = false
 
     /** A neutral sample shown while the settings screen pins the island open. */
     private val previewEvent by lazy {
@@ -449,6 +450,7 @@ class IslandOverlayController(private val context: Context) {
         observeEventDurations()
         observeEventPersistent()
         observeEventAnimatedIcons()
+        observeAppCounts()
         observeEventColors()
         observeHotspotCard()
         HotspotClients.start(scope)
@@ -603,7 +605,7 @@ class IslandOverlayController(private val context: Context) {
                 expanded = false
                 currentEvent.value = lastCallEvent
             }
-            musicPlaying && lastMusicEvent != null && !playerAppHidden -> {
+            musicPlaying && lastMusicEvent != null && !playerAppHidden && !musicDocks() -> {
                 dismissJob?.cancel()
                 currentEvent.value = lastMusicEvent
             }
@@ -634,6 +636,7 @@ class IslandOverlayController(private val context: Context) {
                 scheduleDismiss()
             }
         }
+        syncMusicDock()
     }
 
     /** The current window width in px, following the device's live orientation. */
@@ -776,6 +779,11 @@ class IslandOverlayController(private val context: Context) {
         rotationState.value = rotation
         refreshGeometry()
         applyLockVisibility()
+        // Landscape has no bubble, so playing music goes back to the pill; portrait docks it again.
+        if (!overlayHidden && behaviourState.value.splitIslandEnabled && isLandscapeSplitSuppressed()) {
+            restoreMusicToPill()
+        }
+        syncMusicDock()
         // Right after a rotation Android can still hand out the previous display's cutout and size, which
         // leaves the island on the wrong edge or the wrong width. Measure again once it has settled.
         composeView?.postDelayed({ remeasureAfterRotation() }, REMEASURE_DELAY_MS)
@@ -887,7 +895,8 @@ class IslandOverlayController(private val context: Context) {
                             normalSwipeRight = behaviour.normalSwipeRight,
                             expandedSwipeLeft = behaviour.expandedSwipeLeft,
                             expandedSwipeRight = behaviour.expandedSwipeRight,
-                            showsWhenEmpty = behaviour.showsWhenEmpty && behaviour.cutoutEnabled,
+                            showsWhenEmpty = behaviour.cutoutEnabled &&
+                                (behaviour.showsWhenEmpty || satellite?.media != null),
                             emptyIcon = behaviour.showsWhenEmptyIcon.takeIf { behaviour.showsWhenEmptyShowIcon },
                             emptyIconColor = behaviour.showsWhenEmptyIconColor,
                             emptyInfo = emptyInfo,
@@ -979,6 +988,7 @@ class IslandOverlayController(private val context: Context) {
         behaviourPreferences.settings.collect {
             val previousMode = behaviourState.value.horizontalCutoutMode
             behaviourState.value = it
+            syncMusicDock()
             if (it.horizontalCutoutMode != previousMode && !previewPinned) {
                 // The new mode decides whether the island may expand, so drop whatever the old one left.
                 forcedExpanded.value = when (it.horizontalCutoutMode) {
@@ -1030,10 +1040,14 @@ class IslandOverlayController(private val context: Context) {
      * Whether [type] is kept up while its state lasts. [SystemEventType.DEVICE_LOCKED] is excluded:
      * it is always pinned through [isDeviceLocked] instead.
      */
-    private fun isPersistentType(type: SystemEventType): Boolean =
+    private fun isPersistentType(type: SystemEventType): Boolean = when (type) {
         // A running download always stays up (with its progress ring) until it completes or is cancelled.
-        type == SystemEventType.DOWNLOAD_STARTED ||
-            (type != SystemEventType.DEVICE_LOCKED && eventPersistent[type] == true)
+        SystemEventType.DOWNLOAD_STARTED -> true
+        // Headphone battery stays up only while it is low.
+        SystemEventType.HEADPHONE_BATTERY -> headphonesLow
+        SystemEventType.DEVICE_LOCKED -> false
+        else -> eventPersistent[type] == true
+    }
 
     /** Whether [event] is one of the Downloads system events (started / complete). */
     private fun isDownloadEvent(event: IslandEvent?): Boolean =
@@ -1127,7 +1141,10 @@ class IslandOverlayController(private val context: Context) {
 
     /** Mirrors which dynamic tiles are enabled into [tileEnabled]. */
     private fun observeTilePreferences() = scope.launch {
-        dynamicTilePreferences.enabled.collect { tileEnabled = it }
+        dynamicTilePreferences.enabled.collect {
+            tileEnabled = it
+            syncMusicDock()
+        }
     }
 
     /**
@@ -1144,6 +1161,30 @@ class IslandOverlayController(private val context: Context) {
      * Mirrors the resting pill's info settings into [emptyInfoState], and keeps the window and touch
      * region in step with the unread count and battery / Wi-Fi presence, which all change the pill's width.
      */
+    /**
+     * Writes how many notifications the same app has on the trailing edge of its notification pill,
+     * from two up, and follows the count as they arrive and are dismissed.
+     */
+    private fun observeAppCounts() = scope.launch {
+        combine(currentEvent, CutoutNotificationListenerService.appCounts, ::Pair).collect { (event, counts) ->
+            if (event?.notificationKey == null || event.timer != null || event.call != null ||
+                event.media != null
+            ) {
+                return@collect
+            }
+            val count = counts[event.packageName] ?: 0
+            val label = when {
+                count > 99 -> "99+"
+                count > 1 -> count.toString()
+                else -> null
+            }
+            if (event.trailingText != label) {
+                currentEvent.value = event.copy(trailingText = label)
+                syncWindowSize()
+            }
+        }
+    }
+
     private fun observeEmptyPillInfo() {
         scope.launch {
             emptyPillInfoPreferences.settings.collect {
@@ -1290,6 +1331,7 @@ class IslandOverlayController(private val context: Context) {
             // Playback starting/stopping (or switching apps) can change whether the player is the
             // foreground app, so re-evaluate the "Visible in player app" hide.
             applyPlayerAppVisibility()
+            syncMusicDock()
             // Only steer the music pill; leave notifications/system events to their own timers.
             if (previewPinned || currentEvent.value?.media == null) return@collect
             if (musicPlaying) dismissJob?.cancel() else scheduleDismiss()
@@ -1377,6 +1419,7 @@ class IslandOverlayController(private val context: Context) {
         if (shouldHideForPlayerApp()) {
             if (playerAppHidden) return
             playerAppHidden = true
+            if (satelliteEvent.value?.media != null) clearSatellite()
             if (currentEvent.value?.media != null) {
                 dismissJob?.cancel()
                 forcedExpanded.value = null
@@ -1387,7 +1430,9 @@ class IslandOverlayController(private val context: Context) {
         } else {
             if (!playerAppHidden) return
             playerAppHidden = false
-            if (currentEvent.value == null) {
+            if (musicDocks()) {
+                syncMusicDock()
+            } else if (currentEvent.value == null) {
                 musicPillToReturnTo()?.let { pill ->
                     forcedExpanded.value = null
                     expanded = false
@@ -1480,6 +1525,7 @@ class IslandOverlayController(private val context: Context) {
     private fun observeLayout() = scope.launch {
         layoutPreferences.layout.collect { layout ->
             layoutState.value = layout.rendered()
+            syncMusicDock()
             syncWindowSize()
         }
     }
@@ -2170,6 +2216,8 @@ class IslandOverlayController(private val context: Context) {
         // left as it is rather than cleared — whatever is parked there is an unrelated event, and this
         // hand-off doesn't concern it.
         if (displaced != null && isSameTile(displaced, incoming)) return
+        // Docked music keeps the bubble; the pill's old event makes way for the new one.
+        if (satelliteEvent.value?.media != null && musicDocks()) return
         // A displaced download is dropped from the bubble path entirely (the bubble is left as it is);
         // a running one comes back on the pill through the persistent-event fallback.
         if (displaced != null && isDownloadEvent(displaced)) return
@@ -2219,6 +2267,61 @@ class IslandOverlayController(private val context: Context) {
         }
     }
 
+    /**
+     * Whether playback lives in the bubble: with the split on, music stays there for as long as its
+     * session is live, leaving the pill to the resting cutout and to whatever else arrives.
+     */
+    private fun musicDocks(): Boolean =
+        !previewPinned && musicSplitAvailable() && musicPlaying && lastMusicEvent != null &&
+            !shouldHideForPlayerApp()
+
+    /** The settings and geometry half of [musicDocks]: whether a bubble can hold music at all. */
+    private fun musicSplitAvailable(): Boolean =
+        behaviourState.value.cutoutEnabled && behaviourState.value.splitIslandEnabled &&
+            tileEnabled[DynamicTile.MUSIC] != false && !layoutState.value.collapsed.isNotch &&
+            !isLandscapeSplitSuppressed() && satelliteFitsWidth()
+
+    /**
+     * Puts music where it belongs after anything that may have moved it: into the bubble while
+     * [musicDocks], and back onto a free pill when the bubble stops being available. An expanded
+     * player is left open; it returns to the bubble once it collapses.
+     */
+    private fun syncMusicDock() {
+        if (previewPinned || overlayHidden) return
+        if (!musicDocks()) {
+            if (satelliteEvent.value?.media != null && !musicSplitAvailable()) {
+                clearSatellite()
+                restoreMusicToPill()
+            }
+            return
+        }
+        val music = lastMusicEvent ?: return
+        if (currentEvent.value?.media != null) {
+            if (expanded) return
+            dismissJob?.cancel()
+            currentDeadlineMs = null
+            forcedExpanded.value = null
+            currentEvent.value = null
+        }
+        if (satelliteEvent.value?.id != music.id) parkInSatellite(music.copy(initiallyExpanded = false), null)
+        syncWindowSize()
+    }
+
+    private fun restoreMusicToPill() {
+        if (currentEvent.value != null || satelliteEvent.value != null) return
+        musicPillToReturnTo()?.let { pill ->
+            forcedExpanded.value = null
+            expanded = false
+            currentEvent.value = pill
+            syncWindowSize()
+        }
+    }
+
+    /** The resting cutout is up: by the user's setting, or because music is parked beside it. */
+    private fun restingPillShown(): Boolean =
+        behaviourState.value.cutoutEnabled &&
+            (behaviourState.value.showsWhenEmpty || satelliteEvent.value?.media != null)
+
     /** Empties the bubble and stops whatever was going to empty it. */
     private fun clearSatellite() {
         satelliteDismissJob?.cancel()
@@ -2261,6 +2364,7 @@ class IslandOverlayController(private val context: Context) {
     private fun promoteSatelliteCollapsed(): Boolean {
         restoreSlotsOnCollapse = false
         val bubble = satelliteEvent.value ?: return false
+        if (bubble.media != null && musicDocks()) return false
         val deadline = satelliteDeadlineMs
         val bubbleSystemEventType = satelliteSystemEventType
         val expired = deadline != null && deadline <= System.currentTimeMillis()
@@ -2397,7 +2501,7 @@ class IslandOverlayController(private val context: Context) {
                     )
                 }
             }
-            event == null && behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled &&
+            event == null && restingPillShown() &&
                 !(orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
                     behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA) ->
                 emptyPillCutout(layout.collapsed)
@@ -2503,7 +2607,11 @@ class IslandOverlayController(private val context: Context) {
                     expanded = false
                     currentEvent.value = null
                 }
-                setTouchable(!pinned && (currentEvent.value != null || (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)))
+                syncMusicDock()
+                setTouchable(
+                    !pinned && (currentEvent.value != null || satelliteEvent.value != null ||
+                        (behaviourState.value.showsWhenEmpty && behaviourState.value.cutoutEnabled)),
+                )
                 syncWindowSize()
             }
     }
@@ -2576,6 +2684,9 @@ class IslandOverlayController(private val context: Context) {
             if (signal is CutoutSignal.SystemEnded) {
                 endPersistentEvent(signal.type, incomingTakesOver = false)
                 return@collect
+            }
+            if (signal is CutoutSignal.System && signal.type == SystemEventType.HEADPHONE_BATTERY) {
+                headphonesLow = (signal.batteryLevel ?: 100) <= 30
             }
             // Must precede the enabled filter below: a switched-off counterpart still ends the state
             if (signal is CutoutSignal.System) {
@@ -2680,6 +2791,21 @@ class IslandOverlayController(private val context: Context) {
 
             if (!behaviourState.value.cutoutEnabled) return@collect
 
+            // Headphone battery never takes the island from something else: a low one waits for it
+            // to be free, any other is skipped.
+            if (signal is CutoutSignal.System && signal.type == SystemEventType.HEADPHONE_BATTERY) {
+                // Its own tile doesn't count: an update must replace the number on screen.
+                val busy = currentSystemEventType != SystemEventType.HEADPHONE_BATTERY &&
+                    currentEvent.value?.let { it.id != persistentEvent?.id } == true
+                if (busy) {
+                    if (headphonesLow) {
+                        persistentEvent = resolvedEvent
+                        persistentType = signal.type
+                    }
+                    return@collect
+                }
+            }
+
             val previousPersistentId = persistentEvent?.id
             if (signal is CutoutSignal.System && isPersistentType(signal.type)) {
                 persistentEvent = resolvedEvent
@@ -2698,6 +2824,29 @@ class IslandOverlayController(private val context: Context) {
                 replaceSystemEventIfNeeded(signal.type, resolvedEvent)
             ) {
                 return@collect
+            }
+
+            if (signal is CutoutSignal.Music) {
+                musicPlaying = true
+                lastMusicEvent = resolvedEvent
+                val bubble = satelliteEvent.value?.takeIf { it.media != null }
+                if (bubble != null && shouldHideForPlayerApp()) {
+                    playerAppHidden = true
+                    clearSatellite()
+                    return@collect
+                }
+                // An open player is updated in place below; otherwise music goes to its bubble
+                // without touching whatever holds the pill.
+                if (musicDocks() && !(currentEvent.value?.media != null && expanded)) {
+                    playerAppHidden = false
+                    if (bubble != null) {
+                        val updated = resolvedEvent.copy(id = bubble.id, initiallyExpanded = false)
+                        lastMusicEvent = updated
+                        satelliteEvent.value = updated
+                    }
+                    syncMusicDock()
+                    return@collect
+                }
             }
 
             val existing = currentEvent.value
@@ -2855,6 +3004,14 @@ class IslandOverlayController(private val context: Context) {
         }
         val wasExpanded = expanded
         expanded = targetExpanded
+        // A player with nothing borrowed to give back returns to its bubble as it collapses.
+        if (!targetExpanded && currentEvent.value?.media != null && musicDocks() &&
+            !(restoreSlotsOnCollapse && satelliteEvent.value != null)
+        ) {
+            restoreSlotsOnCollapse = false
+            syncMusicDock()
+            return
+        }
         // An event tapped out of the bubble borrowed the pill for as long as it was open; give it back.
         if (!targetExpanded && restoreSlotsOnCollapse) {
             restoreSlotsOnCollapse = false
@@ -2863,6 +3020,7 @@ class IslandOverlayController(private val context: Context) {
                 // so hand the island to what it displaced instead of returning it to the bubble.
                 dismissJob?.cancel()
                 promoteSatelliteCollapsed()
+                syncMusicDock()
             } else {
                 restoreSlots()
             }
@@ -3090,6 +3248,7 @@ class IslandOverlayController(private val context: Context) {
         val returnToLive = livePillToReturnTo() != null
         currentEvent.value = null
         syncWindowSize()
+        syncMusicDock()
         if (returnToLive) {
             dismissJob = scope.launch {
                 delay(MUSIC_RETURN_DELAY_MS)
@@ -3115,7 +3274,10 @@ class IslandOverlayController(private val context: Context) {
 
     /** True while a live pill occupies either slot (so we never "return" on top of one). */
     private fun showingLiveTile(): Boolean =
-        isLiveTileEvent(currentEvent.value) || isLiveTileEvent(satelliteEvent.value)
+        isLiveTileEvent(currentEvent.value) || satelliteEvent.value.let { bubble ->
+            // Docked music is always there, so it must not keep a timer or the lock from returning.
+            isLiveTileEvent(bubble) && !(bubble?.media != null && musicDocks())
+        }
 
     /** Whether [event] is one of the live tiles, in whichever slot it happens to sit. */
     private fun isLiveTileEvent(event: IslandEvent?): Boolean = event?.let {
@@ -3142,6 +3304,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun musicPillToReturnTo(): IslandEvent? {
         if (showingLiveTile()) return null
+        if (musicDocks()) return null
         if (!musicPlaying) return null
         if (tileEnabled[DynamicTile.MUSIC] == false) return null
         // Stay hidden while the playing app is in the foreground and "Visible in player app" is off.
@@ -3255,6 +3418,7 @@ class IslandOverlayController(private val context: Context) {
                 }
             }
             syncWindowSize()
+            syncMusicDock()
         }
     }
 

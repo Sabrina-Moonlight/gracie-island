@@ -1,5 +1,8 @@
 package com.ekoehler.expressivecutout
 
+import com.ekoehler.expressivecutout.system.ShizukuStatus
+import com.ekoehler.expressivecutout.system.ShizukuState
+import android.Manifest
 import android.content.Context
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -32,6 +35,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        // Headphone battery needs "Nearby devices". With Shizuku ready the app grants it itself.
+        if (!Permissions.isBluetoothConnectGranted(this) && ShizukuState.status.value != ShizukuStatus.READY) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 0)
+        }
         setContent {
             val viewModel: AppViewModel = viewModel()
             val theme by viewModel.theme.collectAsStateWithLifecycle()

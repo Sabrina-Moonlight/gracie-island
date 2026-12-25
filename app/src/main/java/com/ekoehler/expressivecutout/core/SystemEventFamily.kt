@@ -24,6 +24,7 @@ enum class SystemEventFamily(
     HEADPHONES(R.string.event_group_headphones, R.string.event_group_headphones_desc, listOf(
         SystemEventType.HEADPHONES_CONNECTED,
         SystemEventType.HEADPHONES_DISCONNECTED,
+        SystemEventType.HEADPHONE_BATTERY,
     )),
     USB(R.string.event_group_usb, R.string.event_group_usb_desc, listOf(
         SystemEventType.USB_MOUNTED,

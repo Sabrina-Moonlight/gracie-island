@@ -170,6 +170,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      */
     private val held = LinkedHashMap<String, Long>()
 
+    /** Package and message count of each notification counted in [appCounts], by key. */
+    private val appEntries = HashMap<String, Pair<String, Int>>()
+
     /** Keys handed back to the shade, awaiting the re-post that puts them there. Mirrors [held]. */
     private val returning = LinkedHashMap<String, Long>()
 
@@ -195,6 +198,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      * settle can be resolved to the content that should now be suppressed. Main-thread only.
      */
     private val shownFingerprint = LinkedHashMap<String, String>()
+
+    /** When each app last reached the island, for [isCoolingDown]. */
+    private val lastShownAt = mutableMapOf<String, Long>()
 
     /**
      * How many fetch-backs are in flight with notification effects muted. The hint behind that mute
@@ -247,6 +253,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         if (instance === this) instance = null
         _bound.value = false
         _unreadCounts.value = UnreadCounts()
+        _appCounts.value = emptyMap()
     }
 
     /**
@@ -257,6 +264,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         if (instance === this) instance = null
         _bound.value = false
         _unreadCounts.value = UnreadCounts()
+        _appCounts.value = emptyMap()
         // Drop the effects mute by hand before the job that would have done it dies with the scope:
         // a fetch-back caught mid-flight by a teardown must not leave the device silent.
         if (mutedReturns > 0) setEffectsMuted(false)
@@ -539,6 +547,20 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         return true
     }
 
+    /**
+     * Whether this app had a notification on the island less than [APP_COOLDOWN_MS] ago. The window
+     * counts from the last one shown, so a steady stream still gets through once per window. Silent
+     * ones are counted apart: the island may ignore them, and they must not mute an audible one.
+     */
+    private fun isCoolingDown(packageName: String, isSilent: Boolean): Boolean {
+        val app = "$packageName|$isSilent"
+        val now = SystemClock.elapsedRealtime()
+        val last = lastShownAt[app]
+        if (last != null && now - last < APP_COOLDOWN_MS) return true
+        lastShownAt[app] = now
+        return false
+    }
+
     /** Remember the fingerprint [key] was emitted under, capped like [track] against runaway growth. */
     private fun rememberShown(key: String, fingerprint: String) {
         shownFingerprint[key] = fingerprint
@@ -670,6 +692,13 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         }
 
         val isSilent = isSilentNotification(notification, rankingMap)
+
+        // A busy chat: skip the pill and its alert, leaving the notification in the panel. Never held,
+        // so the user can still read it there.
+        if (progress == null && isCoolingDown(notification.packageName, isSilent)) {
+            return
+        }
+
         val islandEvent = CutoutSignal.Notification(
             packageName = notification.packageName,
             title = title,
@@ -722,11 +751,12 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                 // The event is emitted on the first sighting and again whenever the percentage moves,
                 // so the ring on the pill follows the download instead of staying frozen.
                 // Browsers often post an indeterminate bar (size unknown) or write the percentage in the
-                // text only: fall back to that. When neither gives a real percentage the progress stays
-                // null and the pill draws no ring at all (an empty full circle says nothing).
-                val progress = getProgressDataOrNull(sbn)
+                // text only: fall back to that. When neither gives a real percentage the download is
+                // shown as indeterminate, so the pill draws its loading ring.
+                val measured = getProgressDataOrNull(sbn)
                     ?: downloadPercentFromText(sbn)?.let { ProgressData(max = 100, current = it, title = download.fileName) }
-                val percent = progress?.let { it.current * 100 / it.max.coerceAtLeast(1) } ?: UNKNOWN_PERCENT
+                val percent = measured?.let { it.current * 100 / it.max.coerceAtLeast(1) } ?: UNKNOWN_PERCENT
+                val progress = measured ?: ProgressData(isIndeterminate = true, title = download.fileName)
                 val lastPercent = downloadPercents.put(sbn.key, percent)
                 if (previous != DownloadNotificationParser.State.IN_PROGRESS || lastPercent != percent) {
                     emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, download.fileName, progress)
@@ -845,6 +875,15 @@ class CutoutNotificationListenerService : NotificationListenerService() {
             return
         }
         val surfaced = active.filter { it.shouldSurface() }
+        // Notifications we are holding out of the shade are not in the active list: keep their count.
+        val away = appEntries.filterKeys { it in held || it in returning }
+        appEntries.clear()
+        appEntries.putAll(away)
+        surfaced.filter { it.key !in pendingCancel }
+            .forEach { appEntries[it.key] = it.packageName to it.messageCount() }
+        _appCounts.value = appEntries.values
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, counts) -> counts.sum() }
         _unreadCounts.value = UnreadCounts(
             all = surfaced.size,
             nonSilent = surfaced.count { !isSilentNotification(it, rankingMap) },
@@ -1076,6 +1115,13 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      * Whether a notification should reach the island at all: drops the app's own notifications,
      * group summaries, and the ongoing-but-unclearable ones that are plumbing rather than news.
      */
+    /** How many messages this notification stands for: a chat groups several into one. */
+    private fun StatusBarNotification.messageCount(): Int {
+        @Suppress("DEPRECATION")
+        val messages = notification.extras?.getParcelableArray(Notification.EXTRA_MESSAGES)?.size ?: 0
+        return maxOf(messages, notification.number, 1)
+    }
+
     private fun StatusBarNotification.shouldSurface(): Boolean {
         if (packageName == this@CutoutNotificationListenerService.packageName) {
             return false
@@ -1106,6 +1152,11 @@ class CutoutNotificationListenerService : NotificationListenerService() {
 
         /** How many notifications are on the panel; zeroed while the listener is unbound. */
         val unreadCounts: StateFlow<UnreadCounts> = _unreadCounts.asStateFlow()
+
+        private val _appCounts = MutableStateFlow<Map<String, Int>>(emptyMap())
+
+        /** How many notifications each package has, counting every message a chat groups. */
+        val appCounts: StateFlow<Map<String, Int>> = _appCounts.asStateFlow()
 
         /** Packages whose notifications are dropped outright. */
         private val IGNORED_PACKAGES = setOf("com.android.systemui")
@@ -1177,6 +1228,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
          * genuinely fresh notification reusing the same text isn't held back noticeably.
          */
         private const val SUPPRESS_MS = 8_000L
+
+        /** Quiet time on the island between two notifications from the same app. */
+        private const val APP_COOLDOWN_MS = 5_000L
 
         private val LIKE_TITLE = Regex(
             "like|save|favou?rite|library|heart|love|j'aime|favori|enregistrer|ajouter|gefällt|favorit|speichern|merken",

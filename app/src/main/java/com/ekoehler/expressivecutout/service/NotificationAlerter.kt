@@ -3,6 +3,7 @@ package com.ekoehler.expressivecutout.service
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.res.Resources
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.Ringtone
@@ -37,6 +38,21 @@ class NotificationAlerter(private val context: Context) {
             context.getSystemService(Vibrator::class.java)
         }
     }
+
+    /**
+     * The default notification pattern of this phone, as its maker configured the framework. There
+     * is no public API for it, so it is looked up by name, with the stock Android one as fallback.
+     */
+    private val systemPattern: LongArray by lazy {
+        runCatching {
+            val resources = Resources.getSystem()
+            val id = resources.getIdentifier("config_defaultNotificationVibePattern", "array", "android")
+            resources.getIntArray(id).map { it.toLong() }.toLongArray()
+        }.getOrNull()?.takeIf { it.isPlayable() } ?: FALLBACK_PATTERN
+    }
+
+    /** A waveform needs no negative step and at least one above zero, or building it throws. */
+    private fun LongArray.isPlayable() = all { it >= 0 } && any { it > 0 }
 
     /**
      * The sound currently playing, so a notification landing on the heels of another replaces its
@@ -104,24 +120,15 @@ class NotificationAlerter(private val context: Context) {
     }
 
     /**
-     * Buzz with the channel's own pattern where it has one. Most channels don't — they take the
-     * phone's default vibration, which isn't ours to read — so those get [defaultPattern], the same
-     * two firm pulses the platform buzzes for a notification.
-     *
-     * Deliberately a waveform rather than one of the predefined effects: those are haptic-feedback
-     * primitives, sized for a UI touch and pinned to the light amplitude that goes with one, so a
-     * notification built from them feels like a button press instead of something worth looking at.
-     * A waveform is the only form that carries amplitudes, which is what makes it land as a real buzz.
+     * Buzz with the channel's own pattern where it has one, and otherwise with the phone's default
+     * notification pattern. No amplitudes are given, so the strength stays the system's to decide
+     * rather than the island's.
      */
     private fun buzz(channel: NotificationChannel?) {
         val vibrator = vibrator?.takeIf { it.hasVibrator() } ?: return
-        val pattern = channel?.vibrationPattern
-        val effect = if (pattern != null && pattern.isNotEmpty()) {
-            VibrationEffect.createWaveform(pattern, NO_REPEAT)
-        } else {
-            VibrationEffect.createWaveform(defaultPattern, defaultAmplitudes, NO_REPEAT)
-        }
+        val pattern = channel?.vibrationPattern?.takeIf { it.isPlayable() } ?: systemPattern
         runCatching {
+            val effect = VibrationEffect.createWaveform(pattern, NO_REPEAT)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 vibrator.vibrate(
                     effect,
@@ -140,19 +147,8 @@ class NotificationAlerter(private val context: Context) {
         /** Play the waveform once through rather than looping it. */
         const val NO_REPEAT = -1
 
-        /**
-         * What a notification buzzes like when its channel names no pattern of its own: wait none,
-         * pulse, pause, pulse. Mirrors the platform's own default notification vibration.
-         */
-        val defaultPattern = longArrayOf(0, 250, 250, 250)
-
-        /**
-         * Full strength for each pulse in [defaultPattern], zero for the gaps. Amplitudes are
-         * given explicitly rather than left to DEFAULT_AMPLITUDE so the buzz is as strong as the
-         * hardware allows, which is the whole point of standing in for an alert the user would
-         * otherwise miss.
-         */
-        val defaultAmplitudes = intArrayOf(0, 255, 0, 255)
+        /** Stock Android's notification buzz: wait none, pulse, pause, pulse. */
+        val FALLBACK_PATTERN = longArrayOf(0, 250, 250, 250)
 
         /**
          * What the framework would have used for a notification, so the ring lands on the

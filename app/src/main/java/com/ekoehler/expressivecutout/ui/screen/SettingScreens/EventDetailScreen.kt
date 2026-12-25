@@ -542,6 +542,13 @@ private fun previewPayloadFor(context: Context, type: SystemEventType): SystemEv
         collapsedBadgeText = "Wi‑Fi",
         actionIntentAction = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS,
     )
+    SystemEventType.HEADPHONE_BATTERY -> SystemEventPayload(
+        type = type,
+        title = context.getString(R.string.event_headphone_battery),
+        subtitle = "AirPods",
+        collapsedBadgeText = "80%",
+        actionIntentAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+    )
     SystemEventType.BLUETOOTH_CONNECTED -> SystemEventPayload(
         type = type,
         title = context.getString(R.string.event_bluetooth_connected),

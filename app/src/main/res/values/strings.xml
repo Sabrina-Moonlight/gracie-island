@@ -14,6 +14,7 @@
     <string name="event_wifi_disconnected">Wi‑Fi lost</string>
     <string name="event_headphones_connected">Headphones</string>
     <string name="event_headphones_disconnected">Headphones out</string>
+    <string name="event_headphone_battery">Headphone battery</string>
     <string name="event_usb_mounted">USB connected</string>
     <string name="event_usb_unmounted">USB removed</string>
     <string name="event_device_locked">Locked</string>

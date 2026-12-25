@@ -19,9 +19,8 @@ import com.ekoehler.expressivecutout.core.MediaTransport
 import com.ekoehler.expressivecutout.core.NowPlaying
 import com.ekoehler.expressivecutout.core.NowPlayingBus
 import com.ekoehler.expressivecutout.data.AppPreferences
-import com.ekoehler.expressivecutout.overlay.loadImageBitmapOrNull
+import com.ekoehler.expressivecutout.overlay.loadArtImageBitmapOrNull
 import com.ekoehler.expressivecutout.overlay.toArtImageBitmap
-import com.ekoehler.expressivecutout.overlay.withoutBlackBars
 import com.ekoehler.expressivecutout.service.CutoutNotificationListenerService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +56,23 @@ class MediaPlaybackMonitor(private val context: Context) {
 
     /** The pending "show" emission, held for [SHOW_DEBOUNCE_MS] so a start settles into one pop. */
     private var showJob: Job? = null
+
+    /** The session the tile is showing, kept while nothing else is actually playing. */
+    private var currentController: MediaController? = null
+
+    /** The pending switch away from a session that stopped for a moment. */
+    private var switchJob: Job? = null
+
+    /** The last cover published and whose it was, to bridge the gap of a track change. */
+    private var lastArtPackage: String? = null
+    private var lastArt: ImageBitmap? = null
+    private var lastBackgroundArt: ImageBitmap? = null
+    private var holdArtUntilMs = 0L
+    private var artHoldJob: Job? = null
+
+    /** The last cover read from a URI, so it isn't decoded again on every playback tick. */
+    private var cachedArtKey: String? = null
+    private var cachedArt: ImageBitmap? = null
 
     /** Whether the active-sessions listener is registered with Android. */
     private var registered = false
@@ -98,6 +114,7 @@ class MediaPlaybackMonitor(private val context: Context) {
         sessionManager?.let(::unregister)
         scope.coroutineContext.cancelChildren()
         clearPendingShow()
+        forgetShownSession()
         NowPlayingBus.update(null)
     }
 
@@ -122,7 +139,22 @@ class MediaPlaybackMonitor(private val context: Context) {
         registered = false
         watched.forEach { (controller, callback) -> controller.unregisterCallback(callback) }
         watched.clear()
+        forgetShownSession()
         NowPlayingBus.update(null)
+    }
+
+    /** Drops what was remembered about the shown session, so nothing carries over a restart. */
+    private fun forgetShownSession() {
+        switchJob?.cancel()
+        switchJob = null
+        artHoldJob?.cancel()
+        holdArtUntilMs = 0L
+        currentController = null
+        lastArtPackage = null
+        lastArt = null
+        lastBackgroundArt = null
+        cachedArtKey = null
+        cachedArt = null
     }
 
     /** Forgets the surfaced track and drops any pop still waiting to fire. */
@@ -185,7 +217,33 @@ class MediaPlaybackMonitor(private val context: Context) {
                 !controller.isEnded
         }
 
-        val primary = validControllers.firstOrNull { it.isPlaying } ?: validControllers.firstOrNull()
+        // Stay on the session already shown unless another one is really playing.
+        val current = currentController?.takeIf { it in validControllers }
+        val primary = current?.takeIf { it.isPlaying }
+            ?: validControllers.firstOrNull { it.isPlaying }
+            ?: current
+            ?: validControllers.firstOrNull()
+
+        // Some players report "stopped" for an instant between tracks. Falling straight to another,
+        // paused session would flash its cover, so give the shown one a moment to come back.
+        val shown = currentController
+        if (shown != null && shown in watched && current == null && primary?.isPlaying != true &&
+            primary != null && shown.packageName !in disabledApps
+        ) {
+            if (switchJob == null) {
+                switchJob = scope.launch {
+                    delay(SWITCH_GRACE_MS)
+                    switchJob = null
+                    currentController = null
+                    sync()
+                }
+            }
+            return
+        }
+        switchJob?.cancel()
+        switchJob = null
+        currentController = primary
+
         if (primary == null) {
             NowPlayingBus.update(null)
             clearPendingShow()
@@ -207,8 +265,34 @@ class MediaPlaybackMonitor(private val context: Context) {
         var title = rawTitle
         var artist = rawArtist
 
-        val trackArt = metadata?.trackArt()
-        val albumBackgroundArt = metadata?.albumBackgroundArt() ?: trackArt
+        var trackArt = metadata?.trackArt("$title|$artist")
+        var albumBackgroundArt = metadata?.albumBackgroundArt() ?: trackArt
+
+        // A new track often arrives with no cover, or a thumbnail, a moment before the real one.
+        val previousArt = lastArt
+        if (lastArtPackage == primary.packageName && previousArt != null && !previousArt.isThumbnail &&
+            (trackArt == null || trackArt.isThumbnail)
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            if (holdArtUntilMs == 0L) {
+                holdArtUntilMs = now + ART_HOLD_MS
+                artHoldJob = scope.launch {
+                    delay(ART_HOLD_MS)
+                    sync()
+                }
+            }
+            if (now < holdArtUntilMs) {
+                trackArt = previousArt
+                albumBackgroundArt = lastBackgroundArt
+            }
+        } else {
+            holdArtUntilMs = 0L
+            artHoldJob?.cancel()
+        }
+        if (trackArt !== previousArt) holdArtUntilMs = 0L
+        lastArtPackage = primary.packageName
+        lastArt = trackArt
+        lastBackgroundArt = albumBackgroundArt
 
         NowPlayingBus.update(
             NowPlaying(
@@ -269,6 +353,8 @@ class MediaPlaybackMonitor(private val context: Context) {
             PlaybackState.STATE_PLAYING,
             PlaybackState.STATE_SKIPPING_TO_NEXT,
             PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+            PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM,
+            PlaybackState.STATE_BUFFERING,
             -> true
             else -> false
         }
@@ -293,6 +379,7 @@ class MediaPlaybackMonitor(private val context: Context) {
             durationMs = duration,
             speed = speed,
             anchorUptimeMs = state.lastPositionUpdateTime.takeIf { it > 0L } ?: SystemClock.elapsedRealtime(),
+            seekable = state.actions and PlaybackState.ACTION_SEEK_TO != 0L,
         )
     }
 
@@ -302,18 +389,31 @@ class MediaPlaybackMonitor(private val context: Context) {
      * back to the cover lifted off its media notification — see
      * [com.ekoehler.expressivecutout.core.MediaArtBus].
      */
-    private fun MediaMetadata.trackArt(): ImageBitmap? = (
+    private fun MediaMetadata.trackArt(trackKey: String): ImageBitmap? = (
         getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-            ?: getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)
         )?.toArtImageBitmap()
-        ?: trackArtUri()?.loadImageBitmapOrNull(context)?.withoutBlackBars()
-        ?: albumArtUri()?.loadImageBitmapOrNull(context)?.withoutBlackBars()
+        ?: trackArtUri()?.loadCached(trackKey)
+        ?: albumArtUri()?.loadCached(trackKey)
+        // The display icon is often a small thumbnail, so it is the last resort.
+        ?: getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)?.toArtImageBitmap()
+
+    private fun Uri.loadCached(trackKey: String): ImageBitmap? {
+        val key = "$this|$trackKey"
+        cachedArt?.takeIf { key == cachedArtKey }?.let { return it }
+        return loadArtImageBitmapOrNull(context)?.also {
+            cachedArtKey = key
+            cachedArt = it
+        }
+    }
+
+    private val ImageBitmap.isThumbnail: Boolean
+        get() = maxOf(width, height) < THUMBNAIL_PX
 
     private fun MediaMetadata.albumBackgroundArt(): ImageBitmap? = (
         getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
         )?.toArtImageBitmap()
-        ?: albumArtUri()?.loadImageBitmapOrNull(context)?.withoutBlackBars()
+        ?: albumArtUri()?.loadArtImageBitmapOrNull(context)
 
     private fun MediaMetadata.trackArtUri(): Uri? = listOf(
         MediaMetadata.METADATA_KEY_ART_URI,
@@ -345,6 +445,10 @@ class MediaPlaybackMonitor(private val context: Context) {
         override fun next() {
             runCatching { controller.transportControls.skipToNext() }
         }
+
+        override fun seekTo(positionMs: Long) {
+            runCatching { controller.transportControls.seekTo(positionMs) }
+        }
     }
 
     private companion object {
@@ -356,5 +460,14 @@ class MediaPlaybackMonitor(private val context: Context) {
          * that a real track change still feels immediate.
          */
         const val SHOW_DEBOUNCE_MS = 250L
+
+        /** How long a shown session may look stopped before a paused one takes its place. */
+        const val SWITCH_GRACE_MS = 1500L
+
+        /** How long the previous cover stays while the new track's own is still on its way. */
+        const val ART_HOLD_MS = 1500L
+
+        /** Covers smaller than this are treated as placeholders during a track change. */
+        const val THUMBNAIL_PX = 256
     }
 }

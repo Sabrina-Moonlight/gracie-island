@@ -26,7 +26,7 @@ private const val MAX_ICON_PX = 128
  * Longest edge album art is scaled down to. Larger than an icon because the art fills the expanded
  * island, but still far below the full-size bitmap a player hands over.
  */
-private const val MAX_ART_PX = 256
+private const val MAX_ART_PX = 720
 
 /** Rasterises any [Drawable] (e.g. an app launcher icon) into an [ImageBitmap]. */
 fun Drawable.toImageBitmap(): ImageBitmap {
@@ -64,6 +64,23 @@ fun Uri.loadImageBitmapOrNull(context: Context): ImageBitmap? = runCatching {
 }.onFailure { Log.w(TAG, "Unable to load custom icon $this", it) }.getOrNull()
 
 private fun Bitmap.scaledToIcon(): Bitmap = scaledToMax(MAX_ICON_PX)
+
+/**
+ * Loads a cover published as a URI at album-art size. [loadImageBitmapOrNull] shrinks to icon size,
+ * which showed up pixelated once stretched over the expanded player.
+ */
+fun Uri.loadArtImageBitmapOrNull(context: Context): ImageBitmap? = runCatching {
+    fun decode(options: android.graphics.BitmapFactory.Options) =
+        context.contentResolver.openInputStream(this)?.use { stream ->
+            android.graphics.BitmapFactory.decodeStream(stream, null, options)
+        }
+    // Read the size first, so a huge cover is never decoded whole.
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    decode(bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_ART_PX) sample *= 2
+    decode(android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.toArtImageBitmap()
+}.onFailure { Log.w(TAG, "Unable to load cover art $this", it) }.getOrNull()
 
 /** Down-samples a media album-art [Bitmap] to a display-friendly [ImageBitmap]. */
 fun Bitmap.toArtImageBitmap(): ImageBitmap =

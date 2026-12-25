@@ -1,5 +1,6 @@
 package com.ekoehler.expressivecutout.permissions
 
+import android.os.Build
 import android.Manifest
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -63,6 +64,16 @@ object Permissions {
     fun isPhoneStateGranted(context: Context): Boolean =
         context.checkSelfPermission(PHONE_STATE) == PackageManager.PERMISSION_GRANTED
 
+    /** "Nearby devices", which Android asks for before it sends a headset's battery level. */
+    fun isBluetoothConnectGranted(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+    /** Blocking, like [grantMissingWithShizuku]. */
+    fun grantBluetoothWithShizuku(context: Context): Boolean =
+        isBluetoothConnectGranted(context) ||
+            ShizukuState.runAsShell("pm grant ${context.packageName} ${Manifest.permission.BLUETOOTH_CONNECT}")
+
     fun openNotificationAccessSettings(context: Context) =
         context.startActivitySafely(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
 
@@ -121,7 +132,8 @@ object Permissions {
             if (!isBatteryOptimizationIgnored(context)) add("dumpsys deviceidle whitelist +$pkg")
             if (!isPhoneStateGranted(context)) add("pm grant $pkg $PHONE_STATE")
         }
-        return commands.all(ShizukuState::runAsShell)
+        val bluetooth = grantBluetoothWithShizuku(context)
+        return commands.all(ShizukuState::runAsShell) && bluetooth
     }
 
     private fun Context.startActivitySafely(intent: Intent): Boolean = runCatching {

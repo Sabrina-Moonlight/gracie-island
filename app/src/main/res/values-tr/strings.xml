@@ -14,6 +14,7 @@
     <string name="event_wifi_disconnected">Wi-Fi bağlantısı kesildi</string>
     <string name="event_headphones_connected">Kulaklık</string>
     <string name="event_headphones_disconnected">Kulaklık çıkarıldı</string>
+    <string name="event_headphone_battery">Kulaklık pili</string>
     <string name="event_usb_mounted">USB bağlandı</string>
     <string name="event_usb_unmounted">USB çıkarıldı</string>
     <string name="event_device_locked">Kilitlendi</string>

@@ -14,6 +14,7 @@
     <string name="event_wifi_disconnected">Wi‑Fi втрачено</string>
     <string name="event_headphones_connected">Навушники</string>
     <string name="event_headphones_disconnected">Навушники вимкнено</string>
+    <string name="event_headphone_battery">Заряд навушників</string>
     <string name="event_usb_mounted">USB підключено</string>
     <string name="event_usb_unmounted">USB від’єднано</string>
     <string name="event_device_locked">Заблоковано</string>

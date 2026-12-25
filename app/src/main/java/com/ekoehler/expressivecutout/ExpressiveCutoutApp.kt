@@ -1,5 +1,8 @@
 package com.ekoehler.expressivecutout
 
+import kotlinx.coroutines.launch
+import com.ekoehler.expressivecutout.system.ShizukuStatus
+import com.ekoehler.expressivecutout.permissions.Permissions
 import android.app.Application
 import android.content.Context
 import com.ekoehler.expressivecutout.data.LanguagePreferences
@@ -37,5 +40,11 @@ class ExpressiveCutoutApp : Application() {
         ShizukuState.start(this)
         StatusBarIconController.start(this, appScope)
         PermissionUsageMonitor.start(this, appScope)
+        // Grants itself headphone battery access whenever Shizuku becomes usable.
+        appScope.launch(Dispatchers.IO) {
+            ShizukuState.status.collect { status ->
+                if (status == ShizukuStatus.READY) Permissions.grantBluetoothWithShizuku(this@ExpressiveCutoutApp)
+            }
+        }
     }
 }

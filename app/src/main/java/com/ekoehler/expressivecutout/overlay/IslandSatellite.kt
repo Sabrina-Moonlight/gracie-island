@@ -1,5 +1,6 @@
 package com.ekoehler.expressivecutout.overlay
 
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,7 +40,21 @@ internal fun SatelliteBubble(
     IslandSurface(
         modifier = modifier
             .size(diameterDp.dp)
-            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) },
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }
+            // The music bubble also changes song with a sideways swipe.
+            .pointerInput(event.media != null) {
+                if (event.media == null) return@pointerInput
+                var dragTotal = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onDragEnd = {
+                        if (canSkipBySwipe()) skipBySwipe(dragTotal, MUSIC_SKIP_THRESHOLD.toPx())
+                    },
+                ) { change, dragAmount ->
+                    dragTotal += dragAmount
+                    change.consume()
+                }
+            },
         shape = CircleShape,
         appearance = appearance,
         // The bubble is only ever a collapsed thing, so it never fades towards the expanded look.

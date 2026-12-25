@@ -301,6 +301,6 @@ fun IslandEvent.usesTinyCutout(callOngoing: Boolean): Boolean =
  * two can't drift apart and leave the dots drawn outside the window that has to contain them.
  */
 fun IslandEvent.hasCollapsedTrailingContent(): Boolean =
-    timer != null ||
+    timer != null || progressData != null ||
         (media?.rightButton == true && !media.miniPlayer) ||
         trailingText != null || hotspot?.badge != null

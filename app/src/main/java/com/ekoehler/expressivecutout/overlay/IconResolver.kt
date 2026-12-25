@@ -541,6 +541,7 @@ class IconResolver(private val context: Context) {
             SystemEventType.DOWNLOAD_STARTED -> null
             SystemEventType.WIFI_CONNECTED,
             SystemEventType.HEADPHONES_CONNECTED,
+            SystemEventType.HEADPHONE_BATTERY,
             SystemEventType.USB_MOUNTED,
             SystemEventType.VPN_CONNECTED,
             SystemEventType.ADB_CONNECTED,

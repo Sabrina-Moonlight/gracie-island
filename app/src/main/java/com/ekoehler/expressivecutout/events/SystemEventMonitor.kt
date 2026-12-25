@@ -75,6 +75,8 @@ class SystemEventMonitor(
 
     @Volatile
     private var isAdbConnected = false
+    /** Last battery level of each connected headset, by address. */
+    private val headphoneLevels = mutableMapOf<String, Int>()
 
     @Volatile
     private var isWirelessAdbConnected = false
@@ -204,6 +206,9 @@ class SystemEventMonitor(
                         )
                     }
                 }
+                ACTION_BT_BATTERY_LEVEL -> {
+                    handleHeadphoneBattery(intent)
+                }
                 BluetoothDevice.ACTION_ACL_CONNECTED -> {
                     val device = getBluetoothDevice(intent)
                     // Audio headsets/earbuds are handled separately with rich metadata by AudioDeviceCallback
@@ -225,6 +230,9 @@ class SystemEventMonitor(
                 }
                 BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                     val device = getBluetoothDevice(intent)
+                    if (device != null && headphoneLevels.remove(device.address) != null) {
+                        IslandEventBus.emit(CutoutSignal.SystemEnded(SystemEventType.HEADPHONE_BATTERY))
+                    }
                     val isAudio = runCatching {
                         device?.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
                     }.getOrDefault(false)
@@ -624,6 +632,39 @@ class SystemEventMonitor(
         intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
     }
 
+    /**
+     * Announces a headset's battery each time it drops into a lower ten. At
+     * [HEADPHONE_LOW_PERCENT] or less the island keeps it up, so every change is sent there.
+     */
+    private fun handleHeadphoneBattery(intent: Intent) {
+        val device = getBluetoothDevice(intent) ?: return
+        val level = intent.getIntExtra(EXTRA_BT_BATTERY_LEVEL, -1)
+        if (level !in 0..100) return
+        val isAudio = runCatching {
+            device.bluetoothClass?.majorDeviceClass == BluetoothClass.Device.Major.AUDIO_VIDEO
+        }.getOrDefault(false)
+        if (!isAudio) return
+
+        val previous = headphoneLevels.put(device.address, level)
+        if (previous == level) return
+        val isLow = level <= HEADPHONE_LOW_PERCENT
+        val droppedTen = previous != null && (level + 9) / 10 < (previous + 9) / 10
+        if (!isLow && previous != null && previous <= HEADPHONE_LOW_PERCENT) {
+            IslandEventBus.emit(CutoutSignal.SystemEnded(SystemEventType.HEADPHONE_BATTERY))
+        }
+        if (!isLow && !droppedTen) return
+
+        emit(
+            SystemEventPayload(
+                type = SystemEventType.HEADPHONE_BATTERY,
+                title = strings.get(R.string.event_headphone_battery),
+                subtitle = runCatching { device.name }.getOrNull(),
+                collapsedBadgeText = "$level%",
+                actionIntentAction = Settings.ACTION_BLUETOOTH_SETTINGS,
+            ),
+        )
+    }
+
     /** Safely extracts the connected [BluetoothDevice] from [intent] across Android SDK versions. */
     @Suppress("DEPRECATION")
     private fun getBluetoothDevice(intent: Intent): BluetoothDevice? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -752,6 +793,7 @@ class SystemEventMonitor(
         addAction(ACTION_USB_STATE)
         addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
         addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+        addAction(ACTION_BT_BATTERY_LEVEL)
         addAction(ACTION_WIFI_AP_STATE_CHANGED)
         addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
     }
@@ -769,7 +811,11 @@ class SystemEventMonitor(
         const val GLOBAL_ADB_WIFI_ENABLED = "adb_wifi_enabled"
         const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
         const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
+        const val HEADPHONE_LOW_PERCENT = 30
         const val EXTRA_CONNECTED = "connected"
+        // Hidden in the SDK, but broadcast to apps holding BLUETOOTH_CONNECT.
+        const val ACTION_BT_BATTERY_LEVEL = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"
+        const val EXTRA_BT_BATTERY_LEVEL = "android.bluetooth.device.extra.BATTERY_LEVEL"
         const val EXTRA_ADB = "adb"
         const val EXTRA_WIFI_AP_STATE = "wifi_state"
         const val WIFI_AP_STATE_DISABLED = 11

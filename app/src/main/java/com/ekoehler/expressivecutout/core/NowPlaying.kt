@@ -53,6 +53,8 @@ data class MediaProgress(
     val speed: Float,
     /** [android.os.SystemClock.elapsedRealtime] when [positionMs] was sampled. */
     val anchorUptimeMs: Long,
+    /** Whether the session accepts a jump to another position. */
+    val seekable: Boolean = false,
 ) {
     /** The position right now, extrapolated from the anchor and clamped to the track length. */
     fun positionAt(nowUptimeMs: Long): Long {
@@ -74,4 +76,5 @@ interface MediaTransport {
     fun previous()
     fun playPause()
     fun next()
+    fun seekTo(positionMs: Long)
 }

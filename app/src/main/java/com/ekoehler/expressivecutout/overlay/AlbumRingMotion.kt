@@ -47,11 +47,22 @@ private const val RING_TRANSITION_MS = 700f
 private const val RING_SAMPLES = 40
 private const val RING_MAX_BALLS = 3
 
-/**
- * How far, in radians, a ball keeps from the end of a stroke (its round head, or the fine tail of the
- * next one) when it appears, so it hops out of the empty stretch of ring and never over a stroke.
- */
-private const val RING_BALL_CLEARANCE = 0.25f
+/** How long a burst of speed lasts, from leaving the normal pace to settling back into it. */
+private const val RING_BURST_MS = 2300f
+
+/** The first burst comes this long after the ring starts; later ones wait a random time in the range. */
+private const val RING_FIRST_BURST_MS = 2200f
+private const val RING_BURST_PAUSE_MIN_MS = 4000f
+private const val RING_BURST_PAUSE_RANGE_MS = 3000f
+
+/** The top speed of a burst, as a multiple of the normal one. */
+private const val RING_BURST_SPEED = 5.5f
+
+/** The longest a stroke stretches in a burst: just short of touching the tail of the other one. */
+private val RING_BURST_SWEEP = (PI - 0.14).toFloat()
+
+/** A ball fades out as the strokes stretch, and is gone once they are this much longer than usual. */
+private const val RING_BALL_HIDE_STRETCH = 0.3f
 
 /**
  * The balls are only drawn while the ring is this close to full motion. When a pause starts the
@@ -59,6 +70,12 @@ private const val RING_BALL_CLEARANCE = 0.25f
  */
 private const val RING_BALL_MIN_LEVEL = 0.9f
 private val TAU = (2.0 * PI).toFloat()
+
+/** 0 to 1 with a soft start and end; [x] outside that range is clamped to it. */
+private fun smooth(x: Float): Float {
+    val t = x.coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
 
 /**
  * The state of the album ring's motion: where the two strokes are and which little balls are in
@@ -76,36 +93,82 @@ internal class AlbumRingSim(playing: Boolean = true) {
     val balls = ArrayList<Ball>()
     private var nextBallInMs = 300f
 
+    /** Which of the two empty stretches gets the next ball, so they take turns. */
+    private var secondGapNext = false
+
+    /** How long the current burst of speed has run, or negative when there is none. */
+    private var burstMs = -1f
+    private var nextBurstInMs = RING_FIRST_BURST_MS
+
+    /** How far round each stroke reaches while playing; longer than usual during a burst. */
+    var stretch = RING_STROKE_SWEEP
+        private set
+
     /** How far the ring is towards playing: 0 is the still ring of a pause, 1 the full motion. */
     var progress = if (playing) 1f else 0f
         private set
 
     /** [progress] eased, so the ring slows into a pause and speeds out of it without a corner. */
     val level: Float
-        get() = progress * progress * (3f - 2f * progress)
+        get() = smooth(progress)
+
+    /** How far round each stroke reaches right now, closing the ring as it settles into a pause. */
+    val sweep: Float
+        get() = RING_STILL_SWEEP + (stretch - RING_STILL_SWEEP) * level
 
     fun step(dtMs: Float, playing: Boolean) {
         val change = dtMs / RING_TRANSITION_MS
         progress = if (playing) min(1f, progress + change) else max(0f, progress - change)
-        val turn = dtMs / RING_SPIN_MS * TAU * level
+        if (progress <= 0f) {
+            balls.clear()
+            burstMs = -1f
+        }
+
+        // A burst only starts at full pace: it speeds up while the strokes stretch, brakes back to
+        // the normal speed (never below it) and then lets them shrink while they keep turning.
+        if (burstMs < 0f && level >= 0.95f) {
+            nextBurstInMs -= dtMs
+            if (nextBurstInMs <= 0f) burstMs = 0f
+        }
+        var speed = 1f
+        var newStretch = RING_STROKE_SWEEP
+        if (burstMs >= 0f) {
+            burstMs += dtMs
+            val p = burstMs / RING_BURST_MS
+            if (p >= 1f) {
+                burstMs = -1f
+                nextBurstInMs = RING_BURST_PAUSE_MIN_MS + Random.nextFloat() * RING_BURST_PAUSE_RANGE_MS
+            } else {
+                val extra = RING_BURST_SPEED - 1f
+                speed = if (p < 0.55f) {
+                    1f + extra * smooth(p / 0.45f)
+                } else {
+                    RING_BURST_SPEED - extra * smooth((p - 0.55f) / 0.25f)
+                }
+                val amount = if (p < 0.62f) smooth(p / 0.62f) else 1f - smooth((p - 0.62f) / 0.38f)
+                newStretch = RING_STROKE_SWEEP + (RING_BURST_SWEEP - RING_STROKE_SWEEP) * amount
+            }
+        }
+        // While a stroke shrinks its tail catches up, so its head never slows down or steps back.
+        val catchUp = max(0f, stretch - newStretch) * level
+        val turn = dtMs / RING_SPIN_MS * TAU * speed * level + catchUp
+        stretch = newStretch
         angle += turn
-        if (progress <= 0f) balls.clear()
-        // New balls only hop once the ring is moving at full pace again.
+
+        // New balls only hop once the ring is moving at full pace again, and wait out a burst.
         if (level >= 0.95f) nextBallInMs -= dtMs
-        if (nextBallInMs <= 0f) {
-            // The two strokes sit half a turn apart and the balls ride the ring with them, so a ball
-            // that starts in the empty stretch after one stroke stays clear of both of them.
-            val sweep = RING_STILL_SWEEP + (RING_STROKE_SWEEP - RING_STILL_SWEEP) * level
-            val from = sweep + RING_BALL_CLEARANCE
-            val to = PI.toFloat() - RING_BALL_CLEARANCE
-            if (balls.size < RING_MAX_BALLS && to > from) {
-                val stretch = if (Random.nextBoolean()) 0f else PI.toFloat()
+        if (nextBallInMs <= 0f && burstMs < 0f) {
+            if (balls.size < RING_MAX_BALLS) {
+                // The two strokes sit half a turn apart and the balls ride the ring with them, so a
+                // ball that starts in the middle of an empty stretch stays there.
+                val gapStart = if (secondGapNext) PI.toFloat() else 0f
                 balls += Ball(
-                    angle = angle + stretch + from + Random.nextFloat() * (to - from),
+                    angle = angle + gapStart + (sweep + PI.toFloat()) / 2f,
                     durationMs = 750f + Random.nextFloat() * 450f,
                     height = 0.04f + Random.nextFloat() * 0.03f,
-                    radius = 0.025f + Random.nextFloat() * 0.015f,
+                    radius = 0.03f + Random.nextFloat() * 0.008f,
                 )
+                secondGapNext = !secondGapNext
             }
             nextBallInMs = 700f + Random.nextFloat() * 1600f
         }
@@ -137,7 +200,9 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 /**
  * The ring around the album cover while the music plays: two strokes that turn together, each a
  * fine point at its tail that thickens into a round head and slides a little towards the cover,
- * with small balls now and then hopping out of the empty stretches of the ring and back into them.
+ * with small balls now and then hopping out of the middle of the empty stretches of the ring and
+ * back into them, one side and then the other. Every few seconds the strokes race round, stretching
+ * until they almost touch, then brake to the normal speed and shrink back.
  * It takes the place the still ring has in [AlbumArt], inside the same footprint, so nothing around
  * it moves.
  */
@@ -191,7 +256,7 @@ private fun DrawScope.drawAlbumRing(
     val level = sim.level
     val drift = gapPx * RING_DRIFT_OF_GAP * level
     val headRadius = strokePx / 2f
-    val sweep = RING_STILL_SWEEP + (RING_STROKE_SWEEP - RING_STILL_SWEEP) * level
+    val sweep = sim.sweep
     val taper = RING_STILL_TAPER + (RING_TAIL_TAPER - RING_STILL_TAPER) * level
 
     fun point(theta: Float, offset: Float): Offset {
@@ -235,6 +300,7 @@ private fun DrawScope.drawAlbumRing(
     drawStroke(sim.angle)
     drawStroke(sim.angle + PI.toFloat())
 
+    val ballShow = (1f - (sim.stretch - RING_STROKE_SWEEP) / RING_BALL_HIDE_STRETCH).coerceIn(0f, 1f)
     for (ball in sim.balls) {
         val p = ball.ageMs / ball.durationMs
         val hop = 4f * p * (1f - p)
@@ -243,7 +309,7 @@ private fun DrawScope.drawAlbumRing(
             color = color,
             radius = side * ball.radius * (1f + 0.25f * hop),
             center = point(ball.angle, middle + ball.height * side * hop),
-            alpha = fade * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
+            alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
         )
     }
 }

@@ -13,6 +13,7 @@
   <string name="event_wifi_disconnected">Wi-Fi 已断开</string>
   <string name="event_headphones_connected">耳机已连接</string>
   <string name="event_headphones_disconnected">耳机已断开</string>
+  <string name="event_headphone_battery">耳机电量</string>
   <string name="event_usb_mounted">USB 已连接</string>
   <string name="event_usb_unmounted">USB 已移除</string>
   <string name="event_device_locked">已锁定</string>
