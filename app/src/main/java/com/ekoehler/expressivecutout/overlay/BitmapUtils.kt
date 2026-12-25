@@ -26,7 +26,7 @@ private const val MAX_ICON_PX = 128
  * Longest edge album art is scaled down to. Larger than an icon because the art fills the expanded
  * island, but still far below the full-size bitmap a player hands over.
  */
-private const val MAX_ART_PX = 720
+private const val MAX_ART_PX = 1080
 
 /** Rasterises any [Drawable] (e.g. an app launcher icon) into an [ImageBitmap]. */
 fun Drawable.toImageBitmap(): ImageBitmap {

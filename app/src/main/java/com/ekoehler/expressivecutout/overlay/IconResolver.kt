@@ -65,13 +65,14 @@ fun SystemEventType.animatedIcon(): IslandIcon.Lottie? = when (this) {
 }
 
 /**
- * The drawable (XML vector) drawn for events that have their own artwork instead of a Material
+ * The drawable (XML vector or bitmap) drawn for events that have their own artwork instead of a Material
  * glyph, or null for the rest. Shared by the overlay and the settings list so both show the same icon.
  */
 @DrawableRes
 fun SystemEventType.customIconRes(): Int? = when (this) {
     SystemEventType.DOWNLOAD_STARTED -> R.drawable.ic_download
     SystemEventType.DOWNLOAD_COMPLETE -> R.drawable.ic_download_done
+    SystemEventType.HEADPHONE_BATTERY -> R.drawable.ic_earbuds
     else -> null
 }
 
@@ -528,6 +529,7 @@ class IconResolver(private val context: Context) {
             statusDotColor = statusColor,
             trailingText = trailingText,
             trailingTextColor = trailingTextColor,
+            showsTextWhenStuck = type == SystemEventType.HEADPHONE_BATTERY,
             progressData = payload.progress,
             hotspot = hotspotCard,
         )

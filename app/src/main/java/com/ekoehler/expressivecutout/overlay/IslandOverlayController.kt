@@ -84,6 +84,7 @@ import com.ekoehler.expressivecutout.data.widenedRightFor
 import com.ekoehler.expressivecutout.data.emptyInfoSideRoomDp
 import com.ekoehler.expressivecutout.events.BatteryBus
 import com.ekoehler.expressivecutout.events.CellBus
+import com.ekoehler.expressivecutout.events.HEADPHONE_LOW_PERCENT
 import com.ekoehler.expressivecutout.events.WifiBus
 import com.ekoehler.expressivecutout.swe.SweData
 import com.ekoehler.expressivecutout.data.IslandLayout
@@ -392,6 +393,12 @@ class IslandOverlayController(private val context: Context) {
     private var persistentEvent: IslandEvent? = null
     private var persistentType: SystemEventType? = null
     private var headphonesLow = false
+
+    /** The low battery warning, remembered so it returns after something else had the island. */
+    private var lowHeadphoneEvent: IslandEvent? = null
+
+    /** The user swiped the warning away: it stays away until the headset recovers or leaves. */
+    private var lowHeadphoneSwiped = false
 
     /** A neutral sample shown while the settings screen pins the island open. */
     private val previewEvent by lazy {
@@ -1552,6 +1559,14 @@ class IslandOverlayController(private val context: Context) {
     /** The persistent system event is the one on the pill, so it gets no dismiss timer. */
     private fun isPinnedPersistent(): Boolean =
         persistentEvent != null && currentEvent.value?.id == persistentEvent?.id
+
+    private fun isPinnedLowHeadphone(): Boolean =
+        isPinnedPersistent() && persistentType == SystemEventType.HEADPHONE_BATTERY
+
+    private fun forgetLowHeadphone() {
+        lowHeadphoneEvent = null
+        lowHeadphoneSwiped = false
+    }
 
     /**
      * Any live tile (music, a call, a running timer, lock status, or a persistent system event) is
@@ -2783,11 +2798,13 @@ class IslandOverlayController(private val context: Context) {
             }
             // An end signal only ever ends a persistent event; it has nothing of its own to show
             if (signal is CutoutSignal.SystemEnded) {
+                if (signal.type == SystemEventType.HEADPHONE_BATTERY) forgetLowHeadphone()
                 endPersistentEvent(signal.type, incomingTakesOver = false)
                 return@collect
             }
             if (signal is CutoutSignal.System && signal.type == SystemEventType.HEADPHONE_BATTERY) {
-                headphonesLow = (signal.batteryLevel ?: 100) <= 30
+                headphonesLow = (signal.batteryLevel ?: 100) <= HEADPHONE_LOW_PERCENT
+                if (!headphonesLow) forgetLowHeadphone() else if (lowHeadphoneSwiped) return@collect
             }
             // Must precede the enabled filter below: a switched-off counterpart still ends the state
             if (signal is CutoutSignal.System) {
@@ -2855,6 +2872,12 @@ class IslandOverlayController(private val context: Context) {
                 },
             ).let { if (liveDownloadId != null) it.copy(id = liveDownloadId) else it }
 
+            if (signal is CutoutSignal.System && signal.type == SystemEventType.HEADPHONE_BATTERY &&
+                headphonesLow && eventEnabled[signal.type] != false
+            ) {
+                lowHeadphoneEvent = resolvedEvent
+            }
+
             if (overlayHidden) {
                 if (behaviourState.value.cutoutEnabled) {
                     savedEventBeforeHide = resolvedEvent
@@ -2899,7 +2922,8 @@ class IslandOverlayController(private val context: Context) {
                 val busy = currentSystemEventType != SystemEventType.HEADPHONE_BATTERY &&
                     currentEvent.value?.let { it.id != persistentEvent?.id } == true
                 if (busy) {
-                    if (headphonesLow) {
+                    // A running download keeps its place; the warning is remembered for later.
+                    if (headphonesLow && persistentType != SystemEventType.DOWNLOAD_STARTED) {
                         persistentEvent = resolvedEvent
                         persistentType = signal.type
                     }
@@ -3201,7 +3225,8 @@ class IslandOverlayController(private val context: Context) {
             return
         }
         event?.notificationKey?.let { CutoutNotificationListenerService.settle(it) }
-        dismissIsland()
+        // Only a swipe takes the low headphone warning down; a tap just opens the settings.
+        if (!isPinnedLowHeadphone()) dismissIsland()
         if (intent != null) {
             sendPendingIntent(intent)
         } else if (action != null) {
@@ -3253,6 +3278,10 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun onDismiss() {
         currentEvent.value?.notificationKey?.let { CutoutNotificationListenerService.dismiss(it) }
+        if (isPinnedLowHeadphone()) {
+            forgetLowHeadphone()
+            lowHeadphoneSwiped = true
+        }
         dismissIsland()
     }
 
@@ -3456,6 +3485,13 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun persistentPillToReturnTo(): IslandEvent? {
         if (showingLiveTile()) return null
+        // Another persistent event may have taken the warning's place; it gets it back afterwards.
+        if (persistentEvent == null) {
+            lowHeadphoneEvent?.let {
+                persistentEvent = it
+                persistentType = SystemEventType.HEADPHONE_BATTERY
+            }
+        }
         val type = persistentType ?: return null
         if (eventEnabled[type] == false) return null
         if (!behaviourState.value.cutoutEnabled) return null

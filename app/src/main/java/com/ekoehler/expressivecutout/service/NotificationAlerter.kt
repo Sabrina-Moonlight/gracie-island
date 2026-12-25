@@ -17,14 +17,9 @@ import android.os.VibratorManager
 import android.util.Log
 
 /**
- * Plays the ring and the buzz a notification would have made, for the island to use when it takes
- * one over.
- *
- * Holding a notification back from the shade cancels it, and the framework stops whatever sound or
- * vibration is playing for a notification it cancels — so an alert that began the instant the
- * notification posted is cut off a few milliseconds later, well before it registers as anything.
- * This puts it back as the pill appears, drawn from the notification's own channel so an app still
- * sounds like itself.
+ * Plays a ring and a buzz for a notification, for the island to use only when the system's own
+ * alerts are silenced. It draws on the notification's channel; the vibration pattern picked in the
+ * phone's settings has no public API, so it cannot be copied.
  */
 class NotificationAlerter(private val context: Context) {
 

@@ -721,7 +721,7 @@
   <string name="behaviour_displayWhileDnd_title">勿扰模式下显示</string>
   <string name="behaviour_displayWhileDnd_desc">即使开启勿扰模式，也显示通知</string>
   <string name="behaviour_alertOnNotif_title">收到通知时振动／响铃</string>
-  <string name="behaviour_alertOnNotif_desc">收到通知时，根据设备的响铃模式振动或响铃。适用于已关闭 Android 横幅通知的情况</string>
+  <string name="behaviour_alertOnNotif_desc">仅在开启“静音系统提醒”时生效。否则由手机使用自己的铃声和振动提醒</string>
   <string name="statusbar_preview_time">2:34</string>
   <string name="test_progress_complete_title">下载完成</string>
   <string name="test_progress_complete_text">document_preview.pdf</string>

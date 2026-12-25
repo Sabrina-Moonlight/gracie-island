@@ -160,6 +160,8 @@ data class IslandEvent(
     val trailingText: String? = null,
     /** Color for [trailingText]. Null falls back to theme content color. */
     val trailingTextColor: Color? = null,
+    /** Keeps [trailingText] on the pill even when it is stuck to the camera. */
+    val showsTextWhenStuck: Boolean = false,
     /** Hotspot card options when this is the hotspot event, or null for any other event. */
     val hotspot: HotspotCard? = null,
     /** Additional multi-line detail strings rendered in the expanded island below [detail]. */

@@ -43,6 +43,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** A headset at this charge or less keeps its battery warning up until it is swiped away. */
+internal const val HEADPHONE_LOW_PERCENT = 20
+
 /**
  * Listens for device-level events and republishes each as a rich [CutoutSignal.System]
  * on the [IslandEventBus]. All registration is dynamic so it lives and dies with the
@@ -811,7 +814,6 @@ class SystemEventMonitor(
         const val GLOBAL_ADB_WIFI_ENABLED = "adb_wifi_enabled"
         const val ACTION_USB_STATE = "android.hardware.usb.action.USB_STATE"
         const val ACTION_WIFI_AP_STATE_CHANGED = "android.net.wifi.WIFI_AP_STATE_CHANGED"
-        const val HEADPHONE_LOW_PERCENT = 30
         const val EXTRA_CONNECTED = "connected"
         // Hidden in the SDK, but broadcast to apps holding BLUETOOTH_CONNECT.
         const val ACTION_BT_BATTERY_LEVEL = "android.bluetooth.device.action.BATTERY_LEVEL_CHANGED"

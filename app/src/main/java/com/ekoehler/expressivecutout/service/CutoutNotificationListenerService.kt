@@ -32,6 +32,7 @@ import com.ekoehler.expressivecutout.core.RunningTimerBus
 import com.ekoehler.expressivecutout.core.SystemEventPayload
 import com.ekoehler.expressivecutout.core.SystemEventType
 import com.ekoehler.expressivecutout.data.BehaviourPreferences
+import com.ekoehler.expressivecutout.data.StatusBarPreferences
 import com.ekoehler.expressivecutout.data.BehaviourSettings
 import com.ekoehler.expressivecutout.data.EventPreferences
 import com.ekoehler.expressivecutout.events.CallNotificationParser
@@ -107,6 +108,20 @@ class CutoutNotificationListenerService : NotificationListenerService() {
     private val behaviourPreferences by lazy { BehaviourPreferences(this) }
 
     private val alerter by lazy { NotificationAlerter(this) }
+
+    private val statusBarPreferences by lazy { StatusBarPreferences(this) }
+
+    private var silenceAlertsJob: Job? = null
+
+    /**
+     * Mirror of the "Silence system alerts" setting. Only then does the island ring and buzz by
+     * itself: otherwise the phone already does, with the sound and vibration the user chose.
+     * Main-thread only.
+     */
+    private var systemAlertsSilenced = false
+
+    /** Holds still waiting for the phone's own alert to finish, by key. Main-thread only. */
+    private val pendingHolds = HashMap<String, Job>()
 
     private val eventPreferences by lazy { EventPreferences(this) }
 
@@ -293,6 +308,13 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                     }
             }
         }
+        if (silenceAlertsJob?.isActive != true) {
+            silenceAlertsJob = scope.launch {
+                statusBarPreferences.silenceAlerts
+                    .distinctUntilChanged()
+                    .collect { systemAlertsSilenced = it }
+            }
+        }
         behaviourJob = scope.launch {
             behaviourPreferences.settings
                 .distinctUntilChanged()
@@ -358,6 +380,27 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         scope.launch(Dispatchers.IO) { alerter.alert(channel, importance) }
     }
 
+    /** [hold] [key] once [waitMs] have passed, unless the pill is dealt with before then. */
+    private fun holdAfter(key: String, waitMs: Long) {
+        cancelPendingHold(key)
+        if (waitMs <= 0L) {
+            hold(key)
+            return
+        }
+        pendingHolds[key] = scope.launch {
+            delay(waitMs)
+            pendingHolds.remove(key)
+            hold(key)
+        }
+    }
+
+    /** Drop the hold still waiting on [key], reporting whether there was one. */
+    private fun cancelPendingHold(key: String): Boolean {
+        val job = pendingHolds.remove(key) ?: return false
+        job.cancel()
+        return true
+    }
+
     /**
      * Pull [key] out of the shade while the island mirrors it, so a notification the user deals with
      * on the pill never reaches the panel at all. The hold lasts until the island says what became of
@@ -403,6 +446,8 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      * fetch-back was refused) is still recognised as ours and doesn't pop a second pill.
      */
     private fun releaseHeld(key: String) {
+        // Not held yet: it is still in the panel, which is where it belongs now.
+        cancelPendingHold(key)
         val ceiling = held.remove(key) ?: return
         muteReturn()
         snooze(key, RETURN_DELAY_MS)
@@ -420,9 +465,11 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      * as tapping it in the shade would.
      */
     private fun discard(key: String, onlyIfHeld: Boolean) {
+        val wasPending = cancelPendingHold(key)
         val ceiling = held.remove(key)
         if (ceiling == null) {
-            if (onlyIfHeld) return
+            // A hold still waiting counts as held: the user has dealt with it on the island.
+            if (onlyIfHeld && !wasPending) return
             cancel(key)
             return
         }
@@ -696,6 +743,8 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         // A busy chat: skip the pill and its alert, leaving the notification in the panel. Never held,
         // so the user can still read it there.
         if (progress == null && isCoolingDown(notification.packageName, isSilent)) {
+            // It carries something the island won't show, so it has to stay in the panel.
+            cancelPendingHold(notification.key)
             return
         }
 
@@ -717,10 +766,10 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         IslandEventBus.emit(islandEvent)
         rememberShown(notification.key, fingerprint)
 
-        // Ring/buzz for the surfacing notification when the user made the island their alert. Skips
+        // Ring/buzz only when the phone was told not to, so there is never a second alert. Skips
         // progress notifications: they re-post on every step and would buzz the whole way through a
         // download. Independent of the hold below — the two settings no longer share a lever.
-        if (alertOnNotification && progress == null) {
+        if (alertOnNotification && systemAlertsSilenced && progress == null) {
             alertFor(notification)
         }
 
@@ -728,7 +777,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         // the download for the shade and hide the very bar the user wants to watch. Its completion
         // notice carries no progress, so that one auto-dismisses normally.
         if (dismissNotifications && progress == null && isUserPresent()) {
-            hold(notification.key)
+            // Holding cancels whatever is sounding, so the phone's own alert gets to finish first.
+            val wait = if (systemAlertsSilenced || isSilent) 0L else SYSTEM_ALERT_MS
+            holdAfter(notification.key, wait)
         }
     }
 
@@ -850,6 +901,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         }
         clearCallIfEnded()
         sbn?.key?.let { key ->
+            cancelPendingHold(key)
             // A download that disappears while still running was cancelled or failed: end its event.
             if (downloadStates.remove(key) == DownloadNotificationParser.State.IN_PROGRESS) {
                 IslandEventBus.emit(CutoutSignal.SystemEnded(SystemEventType.DOWNLOAD_STARTED))
@@ -1197,6 +1249,9 @@ class CutoutNotificationListenerService : NotificationListenerService() {
          * leave up, since the island normally ends the hold itself long before this fires.
          */
         private const val MAX_HOLD_MS = 60_000L
+
+        /** How long the phone's own sound and vibration get before a hold cuts them off. */
+        private const val SYSTEM_ALERT_MS = 3_000L
 
         /**
          * How long the fetch-back at the end of a hold takes. Short enough that the notification

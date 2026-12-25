@@ -71,8 +71,8 @@ class MediaPlaybackMonitor(private val context: Context) {
     private var artHoldJob: Job? = null
 
     /** The last cover read from a URI, so it isn't decoded again on every playback tick. */
-    private var cachedArtKey: String? = null
-    private var cachedArt: ImageBitmap? = null
+    /** Covers already read from a URI, newest last, so a sync never decodes the same one twice. */
+    private val artCache = LinkedHashMap<String, ImageBitmap>()
 
     /** Whether the active-sessions listener is registered with Android. */
     private var registered = false
@@ -153,8 +153,7 @@ class MediaPlaybackMonitor(private val context: Context) {
         lastArtPackage = null
         lastArt = null
         lastBackgroundArt = null
-        cachedArtKey = null
-        cachedArt = null
+        artCache.clear()
     }
 
     /** Forgets the surfaced track and drops any pop still waiting to fire. */
@@ -266,7 +265,7 @@ class MediaPlaybackMonitor(private val context: Context) {
         var artist = rawArtist
 
         var trackArt = metadata?.trackArt("$title|$artist")
-        var albumBackgroundArt = metadata?.albumBackgroundArt() ?: trackArt
+        var albumBackgroundArt = sharpest(metadata?.albumBackgroundArt("$title|$artist"), trackArt)
 
         // A new track often arrives with no cover, or a thumbnail, a moment before the real one.
         val previousArt = lastArt
@@ -384,36 +383,42 @@ class MediaPlaybackMonitor(private val context: Context) {
     }
 
     /**
-     * The cover the session itself carries: a bitmap if the player published one, else a URI we can
-     * read locally. A player pointing at a remote CDN (Spotify) yields null here and the tile falls
+     * The sharpest cover the session itself carries: a published bitmap or a URI we can read
+     * locally. Android shrinks session bitmaps, so a local URI often holds a much larger copy. A
+     * player pointing at a remote CDN (Spotify) with no bitmap yields null here and the tile falls
      * back to the cover lifted off its media notification — see
      * [com.ekoehler.expressivecutout.core.MediaArtBus].
      */
-    private fun MediaMetadata.trackArt(trackKey: String): ImageBitmap? = (
-        getBitmap(MediaMetadata.METADATA_KEY_ART)
-            ?: getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-        )?.toArtImageBitmap()
-        ?: trackArtUri()?.loadCached(trackKey)
-        ?: albumArtUri()?.loadCached(trackKey)
+    private fun MediaMetadata.trackArt(trackKey: String): ImageBitmap? = sharpest(
+        trackArtUri()?.loadCached(trackKey) ?: albumArtUri()?.loadCached(trackKey),
+        (getBitmap(MediaMetadata.METADATA_KEY_ART) ?: getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART))
+            ?.toArtImageBitmap(),
+    )
         // The display icon is often a small thumbnail, so it is the last resort.
         ?: getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)?.toArtImageBitmap()
 
+    /** The larger of two covers; [first] wins a tie. */
+    private fun sharpest(first: ImageBitmap?, second: ImageBitmap?): ImageBitmap? =
+        listOfNotNull(first, second).maxByOrNull { it.width * it.height }
+
     private fun Uri.loadCached(trackKey: String): ImageBitmap? {
+        // Remote covers can't be read (the app has no network access), so don't try on every sync.
+        if (scheme == "http" || scheme == "https") return null
         val key = "$this|$trackKey"
-        cachedArt?.takeIf { key == cachedArtKey }?.let { return it }
+        artCache[key]?.let { return it }
         return loadArtImageBitmapOrNull(context)?.also {
-            cachedArtKey = key
-            cachedArt = it
+            artCache[key] = it
+            while (artCache.size > ART_CACHE_SIZE) artCache.remove(artCache.keys.first())
         }
     }
 
     private val ImageBitmap.isThumbnail: Boolean
         get() = maxOf(width, height) < THUMBNAIL_PX
 
-    private fun MediaMetadata.albumBackgroundArt(): ImageBitmap? = (
-        getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
-        )?.toArtImageBitmap()
-        ?: albumArtUri()?.loadArtImageBitmapOrNull(context)
+    private fun MediaMetadata.albumBackgroundArt(trackKey: String): ImageBitmap? = sharpest(
+        albumArtUri()?.loadCached(trackKey),
+        getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)?.toArtImageBitmap(),
+    )
 
     private fun MediaMetadata.trackArtUri(): Uri? = listOf(
         MediaMetadata.METADATA_KEY_ART_URI,
@@ -469,5 +474,8 @@ class MediaPlaybackMonitor(private val context: Context) {
 
         /** Covers smaller than this are treated as placeholders during a track change. */
         const val THUMBNAIL_PX = 256
+
+        /** How many covers read from a URI are kept: this track's and the one before it. */
+        const val ART_CACHE_SIZE = 4
     }
 }

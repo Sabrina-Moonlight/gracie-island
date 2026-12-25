@@ -2894,7 +2894,9 @@ private fun CollapsedContent(
             )
         }
         // Trailing text (e.g. battery percentage for charging/battery low)
-        if (event.timer == null && event.progressData == null && rightButton == null && !isStickToCamera) {
+        if (event.timer == null && event.progressData == null && rightButton == null &&
+            (!isStickToCamera || event.showsTextWhenStuck)
+        ) {
             event.trailingText?.let { trailingText ->
                 Text(
                     text = trailingText,
@@ -2903,9 +2905,16 @@ private fun CollapsedContent(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Clip,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
+                    // Stuck to the camera the strip runs vertically: the text goes opposite the badge.
+                    modifier = if (isStickToCamera) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = (heightDp * 0.14f).dp + stickButtonTopInsetDp.dp)
+                    } else {
+                        Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp)
+                    },
                 )
             }
         }
@@ -3508,23 +3517,18 @@ private fun notificationHeaderText(
     }
 }
 
-/** How much a custom progress colour is lightened to make its track. */
-private const val CUSTOM_TRACK_LIGHTEN = 0.5f
-
-/** Opacity of the track derived from a custom progress colour. */
-private const val CUSTOM_TRACK_ALPHA = 0.7f
+/** Opacity of a progress track, as a share of the bar's, so what is left to fill reads as faint. */
+private const val PROGRESS_TRACK_ALPHA = 0.25f
 
 /**
- * The bar colour and track colour for a progress indicator, as a pair. A null [custom] keeps the
- * theme's primary and primaryContainer; otherwise the track is [custom] lightened.
+ * The bar colour and track colour for a progress indicator, as a pair. A null [custom] takes the
+ * theme's primary. The track is the same colour, mostly see-through.
  */
 @Composable
-private fun progressColors(custom: Color?): Pair<Color, Color> =
-    if (custom != null) {
-        custom to lerp(custom, Color.White, CUSTOM_TRACK_LIGHTEN).copy(alpha = CUSTOM_TRACK_ALPHA)
-    } else {
-        MaterialTheme.colorScheme.primary to MaterialTheme.colorScheme.primaryContainer
-    }
+private fun progressColors(custom: Color?): Pair<Color, Color> {
+    val bar = custom ?: MaterialTheme.colorScheme.primary
+    return bar to bar.copy(alpha = bar.alpha * PROGRESS_TRACK_ALPHA)
+}
 
 @Composable
 fun rememberRelativeTime(postTimeMs: Long?): String? {

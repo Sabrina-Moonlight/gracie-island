@@ -686,7 +686,7 @@
     <string name="behaviour_displayWhileDnd_title">Afficher en mode Ne pas déranger</string>
     <string name="behaviour_displayWhileDnd_desc">Afficher les notifications même quand le mode Ne pas déranger est activé</string>
     <string name="behaviour_alertOnNotif_title">Vibrer/sonner à la notification</string>
-    <string name="behaviour_alertOnNotif_desc">Vibre ou sonne à l’arrivée d’une notification, selon le mode sonnerie de l’appareil. Utile si vous avez désactivé les notifications en pop-up d’Android</string>
+    <string name="behaviour_alertOnNotif_desc">Uniquement si les alertes système sont coupées. Sinon, votre téléphone utilise son propre son et sa propre vibration</string>
     <string name="statusbar_preview_time">2:34</string>
     <string name="test_progress_complete_title">Téléchargement terminé</string>
     <string name="test_progress_complete_text">document_preview.pdf</string>

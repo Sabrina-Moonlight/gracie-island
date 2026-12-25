@@ -1,14 +1,8 @@
 package com.ekoehler.expressivecutout.overlay
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -90,7 +84,6 @@ internal fun CollapsedProgressRing(
     )
 
     Box(modifier = modifier.size(ringSize), contentAlignment = Alignment.Center) {
-        if (isComplete) CompletionPulse(color, Modifier.size(ringSize))
         CircularProgressIndicator(
             progress = { animatedFraction },
             modifier = Modifier.size(ringSize),
@@ -120,31 +113,6 @@ internal fun CollapsedProgressRing(
             }
         }
     }
-}
-
-/** The wave that radiates out of a finished ring. */
-@Composable
-private fun CompletionPulse(color: Color, modifier: Modifier) {
-    val transition = rememberInfiniteTransition(label = "completedProgressPulse")
-    val pulse by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulse",
-    )
-    Box(
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = 1f + 1.2f * pulse
-                scaleY = 1f + 1.2f * pulse
-                alpha = 0.65f * (1f - pulse)
-            }
-            .clip(CircleShape)
-            .background(color),
-    )
 }
 
 /**

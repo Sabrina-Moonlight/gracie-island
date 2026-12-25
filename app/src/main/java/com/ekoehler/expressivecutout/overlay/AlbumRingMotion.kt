@@ -47,6 +47,12 @@ private const val RING_TRANSITION_MS = 700f
 private const val RING_SAMPLES = 40
 private const val RING_MAX_BALLS = 3
 
+/**
+ * How far past the geometric middle of an empty stretch a ball starts, in radians. The tail ahead
+ * is too fine to see at first, so the gap the eye sees sits further round than the drawn one.
+ */
+private const val RING_BALL_CENTRE_LEAD = 0.18f
+
 /** How long a burst of speed lasts, from leaving the normal pace to settling back into it. */
 private const val RING_BURST_MS = 2300f
 
@@ -163,10 +169,10 @@ internal class AlbumRingSim(playing: Boolean = true) {
                 // ball that starts in the middle of an empty stretch stays there.
                 val gapStart = if (secondGapNext) PI.toFloat() else 0f
                 balls += Ball(
-                    angle = angle + gapStart + (sweep + PI.toFloat()) / 2f,
+                    angle = angle + gapStart + (sweep + PI.toFloat()) / 2f + RING_BALL_CENTRE_LEAD,
                     durationMs = 750f + Random.nextFloat() * 450f,
                     height = 0.04f + Random.nextFloat() * 0.03f,
-                    radius = 0.03f + Random.nextFloat() * 0.008f,
+                    radius = 0.036f + Random.nextFloat() * 0.008f,
                 )
                 secondGapNext = !secondGapNext
             }

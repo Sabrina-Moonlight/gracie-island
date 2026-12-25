@@ -633,7 +633,7 @@
     <string name="behaviour_displayWhileDnd_title">Rahatsız Etmeyin modundayken göster</string>
     <string name="behaviour_displayWhileDnd_desc">Rahatsız Etmeyin modu etkinken bile bildirimleri göster</string>
     <string name="behaviour_alertOnNotif_title">Bildirimde titret/çal</string>
-    <string name="behaviour_alertOnNotif_desc">Bir bildirim geldiğinde, cihazın zil moduna göre titreşir veya çalar. Android\'in uyarı bildirimlerini devre dışı bıraktıysanız bu kullanışlıdır</string>
+    <string name="behaviour_alertOnNotif_desc">Yalnızca sistem uyarıları susturulduğunda. Aksi halde telefonunuz kendi sesi ve titreşimiyle uyarır</string>
     <string name="statusbar_preview_time">2:34</string>
     <string name="test_progress_complete_title">İndirme tamamlandı</string>
     <string name="test_progress_complete_text">document_preview.pdf</string>
