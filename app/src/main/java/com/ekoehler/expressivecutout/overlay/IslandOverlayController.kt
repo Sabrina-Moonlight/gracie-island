@@ -670,6 +670,30 @@ class IslandOverlayController(private val context: Context) {
             behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA &&
             !(open && currentEvent.value?.media != null)
 
+    /**
+     * The open music player while the mode is Stick to camera: it stays on the camera's side of the
+     * screen, just past the hole, instead of moving to the top centre.
+     */
+    private fun isPlayerAtCamera(open: Boolean = expanded): Boolean =
+        orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
+            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA &&
+            open && currentEvent.value?.media != null
+
+    /** How far in from the camera's screen edge the player starts, so the hole never covers it. */
+    private fun playerSideInsetDp(): Float {
+        val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return PLAYER_SIDE_MARGIN_DP
+        val (widthPx, _) = currentScreenSizePx()
+        val onRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+        val holeDepthPx = if (onRight) widthPx - bounds.left else bounds.right
+        return holeDepthPx / density + SPLIT_CAMERA_GAP_DP
+    }
+
+    /** The player beside the camera is as wide as in portrait: a share of the screen's short side. */
+    private fun playerSideWidthDp(layout: IslandLayout): Float {
+        val (widthPx, heightPx) = currentScreenSizePx()
+        return minOf(widthPx, heightPx) / density * layout.expanded.widthPercent / 100f
+    }
+
     /** Whether the shown event may not open in the current landscape mode. */
     private fun isNoExpandLandscape(): Boolean {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) return false
@@ -902,10 +926,11 @@ class IslandOverlayController(private val context: Context) {
                 }
                 val open by expandedState.collectAsStateWithLifecycle()
                 val isStickToCamera = isStickMode && !(open && event?.media != null)
+                val playerAtCamera = isStickMode && !isStickToCamera
                 val cameraOnRight by cameraOnRightState.collectAsStateWithLifecycle()
                 // Stuck to the camera, the pill must sit on the same edge the window is anchored to
                 // (the real camera side), not the edge the rotation value suggests.
-                val rot270 = if (isStickToCamera) cameraOnRight else rotation == Surface.ROTATION_270
+                val rot270 = if (isStickMode) cameraOnRight else rotation == Surface.ROTATION_270
 
                 LocalizedOverlayContent {
                     ExpressiveCutoutTheme {
@@ -921,6 +946,8 @@ class IslandOverlayController(private val context: Context) {
                             collapseTrigger = collapse,
                             openRequest = opening,
                             isStickToCamera = isStickToCamera,
+                            sideInsetDp = if (playerAtCamera) playerSideInsetDp() else null,
+                            sideWidthDp = if (playerAtCamera) playerSideWidthDp(layout) else null,
                             isRotation270 = rot270,
                             snapGeometry = snapGeometry,
                             offsetYDp = layout.collapsed.offsetYDp,
@@ -1958,6 +1985,21 @@ class IslandOverlayController(private val context: Context) {
      * so the rounded edges, drop shadow and tap "boop" scale all stay comfortably tappable.
      */
     private fun pillTouchRect(viewWidth: Int, viewHeight: Int): Rect {
+        if (isPlayerAtCamera()) {
+            val dims = effectiveDims(layoutState.value, expanded = true)
+            val widthPx = (playerSideWidthDp(layoutState.value) * density).toInt()
+            val heightPx = ((dims.heightDp + dims.bottomEarDp + currentHeightBonusDp(true)) * density).toInt()
+            val insetPx = (playerSideInsetDp() * density).toInt()
+            val onRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+            val left = if (onRight) viewWidth - insetPx - widthPx else insetPx
+            val top = (viewHeight - heightPx) / 2
+            return Rect(
+                left.coerceAtLeast(0),
+                top.coerceAtLeast(0),
+                (left + widthPx).coerceAtMost(viewWidth),
+                (top + heightPx).coerceAtMost(viewHeight),
+            )
+        }
         val isStickToCamera = isStuckToCamera()
         if (isStickToCamera) {
             // Only the strip the island is drawn on takes touches. The window around it is a little
@@ -2034,6 +2076,12 @@ class IslandOverlayController(private val context: Context) {
     private fun windowHeightPx(layout: IslandLayout, expanded: Boolean): Int {
         val isStickToCamera = isStuckToCamera(expanded)
         val dims = effectiveDims(layout, expanded)
+        if (isPlayerAtCamera(expanded)) {
+            // Centred on the camera, so the swipe-down stretch needs room at both ends.
+            val heightDp = dims.heightDp + dims.bottomEarDp + currentHeightBonusDp(true) +
+                (PULL_STRETCH_MAX_DP + WINDOW_MARGIN_DP) * 2
+            return (heightDp * density).toInt()
+        }
         if (isStickToCamera) {
             val islandLengthDp = displayWidthDp.value * (dims.widthPercent / 100f) +
                 dims.notchOverhangDp * 2 + stickWindowExtraDp(dims)
@@ -2061,6 +2109,10 @@ class IslandOverlayController(private val context: Context) {
     private fun windowWidthPx(layout: IslandLayout, expanded: Boolean): Int {
         val isStickToCamera = isStuckToCamera(expanded)
         val dims = effectiveDims(layout, expanded)
+        if (isPlayerAtCamera(expanded)) {
+            val totalDp = playerSideInsetDp() + playerSideWidthDp(layout) + WINDOW_MARGIN_DP
+            return (totalDp * density).toInt().coerceAtMost(displayWidthPx)
+        }
         if (isStickToCamera) {
             val totalDp = dims.offsetYDp + dims.heightDp + TOUCH_MARGIN_DP * 2
             return (totalDp * density).toInt()
@@ -3694,7 +3746,7 @@ class IslandOverlayController(private val context: Context) {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) {
             return Gravity.TOP or Gravity.CENTER_HORIZONTAL
         }
-        return if (isStuckToCamera()) {
+        return if (isStuckToCamera() || isPlayerAtCamera()) {
             getLandscapeCameraGravity()
         } else {
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
@@ -3829,10 +3881,14 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun computeWindowOffsetY(): Int {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) return 0
-        if (!isStuckToCamera()) return 0
+        if (!isStuckToCamera() && !isPlayerAtCamera()) return 0
         val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return 0
         val (_, heightPx) = currentScreenSizePx()
-        return (bounds.centerY() - heightPx / 2f).roundToInt()
+        val offset = (bounds.centerY() - heightPx / 2f).roundToInt()
+        if (!isPlayerAtCamera()) return offset
+        // A camera near a corner would push the much taller player off the screen.
+        val room = ((heightPx - windowHeightPx(layoutState.value, expanded = true)) / 2).coerceAtLeast(0)
+        return offset.coerceIn(-room, room)
     }
 
     /**
@@ -3874,6 +3930,9 @@ class IslandOverlayController(private val context: Context) {
             isExpanded && !previewPinned
         const val TAG = "IslandOverlay"
         const val WINDOW_MARGIN_DP = 24
+
+        /** The player's distance from the screen edge when the display reports no camera hole. */
+        const val PLAYER_SIDE_MARGIN_DP = 8f
 
         /** Half-length of the rotation cross-fade: island fades out, snaps, then fades back in. */
         const val ROTATION_FADE_MS = 150L

@@ -20,6 +20,9 @@ internal data class SplitPillEdges(
 ) {
     val widthDp: Float get() = rightDp - leftDp
     val centerDp: Float get() = (leftDp + rightDp) / 2f
+
+    /** The same pill flipped across the screen's centre, bubble side included. */
+    fun mirrored() = SplitPillEdges(-rightDp, -leftDp, moved, !bubbleOnRight)
 }
 
 /**
