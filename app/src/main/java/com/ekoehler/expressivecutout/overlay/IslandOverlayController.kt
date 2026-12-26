@@ -107,6 +107,7 @@ import com.ekoehler.expressivecutout.service.CutoutNotificationListenerService
 import com.ekoehler.expressivecutout.system.HotspotClients
 import com.ekoehler.expressivecutout.system.LocalizedOverlayContent
 import com.ekoehler.expressivecutout.system.LocalizedStrings
+import com.ekoehler.expressivecutout.system.PermissionUsage
 import com.ekoehler.expressivecutout.system.PermissionUsageMonitor
 import com.ekoehler.expressivecutout.system.ShizukuState
 import com.ekoehler.expressivecutout.system.ShizukuStatus
@@ -2763,6 +2764,7 @@ class IslandOverlayController(private val context: Context) {
             // "Mini player" / "Mini call" shrink the normal cutout to the tiny pill, so the window
             // and the touchable region have to shrink with it.
             isTinyTile() -> layout.collapsed.asTinyCutout(displayWidthDp.value, cameraRightEdgeDp.value)
+            event?.call != null && isStuckToCamera(open = false) -> layout.collapsed
             event?.call != null -> {
                 val incoming = OnCallBus.state.value?.ongoing == false
                 if (isTwoRowCall()) {
@@ -2809,7 +2811,7 @@ class IslandOverlayController(private val context: Context) {
     /** Whether the call app gave a hang-up action, i.e. whether the split draws the capsule at all. */
     private fun hasHangUpCapsule(): Boolean = currentEvent.value?.actions?.isNotEmpty() == true
 
-    private fun isSplitCall(): Boolean = usesSplitCallCutout(
+    private fun isSplitCall(): Boolean = !isStuckToCamera(open = false) && usesSplitCallCutout(
         event = currentEvent.value,
         callOngoing = OnCallBus.state.value?.ongoing == true,
         expanded = expanded,
@@ -2850,7 +2852,9 @@ class IslandOverlayController(private val context: Context) {
      * call's "Mini call". Defaults to the shown event; mirrors what [DynamicIsland] renders.
      */
     private fun isTinyTile(event: IslandEvent? = currentEvent.value): Boolean =
-        event?.usesTinyCutout(callOngoing = OnCallBus.state.value?.ongoing == true) == true
+        event?.usesTinyCutout(callOngoing = OnCallBus.state.value?.ongoing == true) == true &&
+            // Stuck to the camera nothing is tiny, as [DynamicIsland] draws it.
+            !isStuckToCamera(open = false)
 
     /** Whether the shown event is an incoming call rendered in the taller two-row layout. */
     private fun isTwoRowCall(): Boolean {
@@ -3815,7 +3819,13 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /** How much the stuck pill grows to clear the camera, see [stickCameraReach]. */
-    private fun stickReach(dims: IslandDimensions, splitDp: Int, bubbleAbove: Boolean, hasIcon: Boolean): StickReach =
+    private fun stickReach(
+        dims: IslandDimensions,
+        splitDp: Int,
+        bubbleAbove: Boolean,
+        hasIcon: Boolean,
+        topContentDp: Float,
+    ): StickReach =
         stickCameraReach(
             lengthDp = displayWidthDp.value * (dims.widthPercent / 100f),
             splitDp = splitDp.toFloat(),
@@ -3823,6 +3833,7 @@ class IslandOverlayController(private val context: Context) {
             pillHeightDp = dims.heightDp,
             badgeDp = if (hasIcon) badgeSizeFor(dims.heightDp).value else 0f,
             cameraHalfDp = cameraHalfHeightDp.value,
+            topContentDp = topContentDp,
         )
 
     /** [stickReach] for what is on screen right now. */
@@ -3832,7 +3843,28 @@ class IslandOverlayController(private val context: Context) {
         bubbleAbove = behaviourState.value.satellitePosition == SatellitePosition.RIGHT,
         hasIcon = currentEvent.value != null ||
             (behaviourState.value.showsWhenEmptyShowIcon && behaviourState.value.showsWhenEmptyIcon != null),
+        topContentDp = currentStickTopContentDp(),
     )
+
+    /** [stickTopContentDp] for what is on screen right now, chosen as [DynamicIsland] chooses it. */
+    private fun currentStickTopContentDp(): Float {
+        val event = currentEvent.value
+        val dotsShown = (permissionDotEnabledState.value || PermissionDotPreviewBus.active.value) &&
+            event?.call == null
+        val button = event?.media?.let { it.rightButton && !it.miniPlayer } == true
+        return stickTopContentDp(
+            heightDp = effectiveDims(layoutState.value, expanded = false).heightDp,
+            usage = if (dotsShown) PermissionUsageMonitor.usage.value else PermissionUsage(),
+            buttons = when {
+                event?.call != null ->
+                    event.stuckCallActions(OnCallBus.state.value?.ongoing == false).size
+                button -> 1
+                else -> 0
+            },
+            hasText = !button && event != null && event.showsTextWhenStuck && event.trailingText != null &&
+                event.timer == null && event.progressData == null,
+        )
+    }
 
     /**
      * Window room past both ends of the stuck pill. Taken from the worst case rather than what is up
@@ -3840,9 +3872,15 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun stickWindowExtraDp(dims: IslandDimensions): Float {
         val split = dims.heightDp + SATELLITE_GAP_DP
-        val below = stickReach(dims, split, bubbleAbove = false, hasIcon = true)
-        val above = stickReach(dims, split, bubbleAbove = true, hasIcon = true)
-        return maxOf(below.bottomDp, above.bottomDp, above.topDp) * 2f
+        val allDots = PermissionUsage(microphone = true, camera = true, location = true)
+        // The most there can be: every dot over a button, or a ringing call's two buttons.
+        val top = maxOf(
+            stickTopContentDp(dims.heightDp, allDots, buttons = 1, hasText = false),
+            stickTopContentDp(dims.heightDp, PermissionUsage(), buttons = 2, hasText = false),
+        )
+        val below = stickReach(dims, split, bubbleAbove = false, hasIcon = true, topContentDp = top)
+        val above = stickReach(dims, split, bubbleAbove = true, hasIcon = true, topContentDp = top)
+        return maxOf(below.bottomDp, below.topDp, above.bottomDp, above.topDp) * 2f
     }
 
     /**

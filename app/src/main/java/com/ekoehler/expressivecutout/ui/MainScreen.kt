@@ -1,5 +1,6 @@
 package com.ekoehler.expressivecutout.ui
 
+import android.app.Activity
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
@@ -51,6 +52,7 @@ import com.ekoehler.expressivecutout.R
 import com.ekoehler.expressivecutout.data.JsonSettings
 import com.ekoehler.expressivecutout.core.DynamicTile
 import com.ekoehler.expressivecutout.core.SystemEventType
+import com.ekoehler.expressivecutout.system.AppLocale
 import com.ekoehler.expressivecutout.ui.components.BackNavBar
 import com.ekoehler.expressivecutout.ui.components.ExpressiveNavBar
 import com.ekoehler.expressivecutout.ui.components.NavBarItem
@@ -145,7 +147,18 @@ fun MainScreen(viewModel: AppViewModel = viewModel()) {
     // ViewModel. Filtering to application/json keeps unrelated files out of the picker.
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
-    ) { uri -> uri?.let { viewModel.importSettingsFromUI(it) { result -> onSettingsImported(result) } } }
+    ) { uri ->
+        uri?.let {
+            val languageBefore = viewModel.language.value
+            viewModel.importSettingsFromUI(it) { result ->
+                onSettingsImported(result)
+                // Android 12 and below does not redraw in a new language until the activity restarts.
+                if (!AppLocale.appliedBySystem && viewModel.language.value != languageBefore) {
+                    (context as? Activity)?.recreate()
+                }
+            }
+        }
+    }
 
     PredictiveBackHandler(enabled = inSubScreen) { progress ->
         try {

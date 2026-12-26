@@ -76,7 +76,8 @@ sealed interface CenterShortcut {
 
         /** Unpacks [encodeList]; a null/blank value (never customised) yields [DEFAULTS]. */
         fun decodeList(raw: String?): List<CenterShortcut> {
-            if (raw.isNullOrBlank()) return DEFAULTS
+            // Only a list never saved gets the defaults: a saved blank one is the user removing them all.
+            if (raw == null) return DEFAULTS
             return raw.split(LIST_SEPARATOR).mapNotNull { if (it.isBlank()) null else decode(it) }
         }
 

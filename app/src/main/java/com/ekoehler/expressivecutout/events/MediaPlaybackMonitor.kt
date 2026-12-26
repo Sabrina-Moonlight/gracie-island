@@ -455,10 +455,15 @@ class MediaPlaybackMonitor(private val context: Context) {
 
         override fun playPause() {
             runCatching {
-                if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                    controller.transportControls.pause()
-                } else {
-                    controller.transportControls.play()
+                // The same states the island draws as playing, so its pause button always pauses.
+                when (controller.playbackState?.state) {
+                    PlaybackState.STATE_PLAYING,
+                    PlaybackState.STATE_BUFFERING,
+                    PlaybackState.STATE_SKIPPING_TO_NEXT,
+                    PlaybackState.STATE_SKIPPING_TO_PREVIOUS,
+                    PlaybackState.STATE_SKIPPING_TO_QUEUE_ITEM,
+                    -> controller.transportControls.pause()
+                    else -> controller.transportControls.play()
                 }
             }
         }

@@ -334,6 +334,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         resolver.insert(collection, values) ?: throw IOException("Failed to insert")
 
                     resolver.openOutputStream(uri)?.use { it.write(json.toByteArray()) }
+                        ?: throw IOException("Failed to open")
                     values.clear()
                     values.put(MediaStore.Downloads.IS_PENDING, 0)
                     resolver.update(uri, values, null, null)

@@ -1,5 +1,7 @@
 package com.ekoehler.expressivecutout.overlay
 
+import com.ekoehler.expressivecutout.system.PermissionUsage
+
 /**
  * The pure arithmetic of the pill while a satellite bubble shares the island. All positions are in dp
  * from the screen's horizontal centre.
@@ -82,14 +84,15 @@ internal data class StickReach(val topDp: Float, val bottomDp: Float) {
 
 /**
  * Stuck to the camera the pill runs down the screen's side, centred on the camera, with its icon at
- * the bottom end. A short pill, or one that gave room to the bubble, would leave the icon or the
- * bubble under the hole, so the pill grows at that end. In a pair, the "right" bubble goes above the
- * pill and the "left" one below it.
+ * the bottom end and its button, text and permission dots at the top one. A short pill, or one that
+ * gave room to the bubble, would leave some of that under the hole, so the pill grows at that end.
+ * In a pair, the "right" bubble goes above the pill and the "left" one below it.
  *
  * @param lengthDp the length the pill and bubble share.
  * @param splitDp the part of it the bubble takes, 0 without a bubble.
  * @param badgeDp the size of the icon at the bottom end, 0 when there is none.
  * @param cameraHalfDp half the camera's height, 0 when there is no camera cutout.
+ * @param topContentDp the length the content at the top end takes, see [stickTopContentDp].
  */
 internal fun stickCameraReach(
     lengthDp: Float,
@@ -98,6 +101,7 @@ internal fun stickCameraReach(
     pillHeightDp: Int,
     badgeDp: Float,
     cameraHalfDp: Float,
+    topContentDp: Float = 0f,
 ): StickReach {
     if (cameraHalfDp <= 0f) return StickReach(0f, 0f)
     val clear = cameraHalfDp + SPLIT_CAMERA_GAP_DP
@@ -105,11 +109,48 @@ internal fun stickCameraReach(
     val bubbleBelow = splitDp > 0f && !bubbleAbove
     val bottomEnd = half - if (bubbleBelow) splitDp else 0f
     val iconRoom = if (badgeDp > 0f) badgeDp + pillHeightDp * STICK_ICON_INSET_FRACTION else 0f
-    val bottom = if (badgeDp > 0f) (clear + iconRoom - bottomEnd).coerceAtLeast(0f) else 0f
+    val iconBottom = if (badgeDp > 0f) clear + iconRoom - bottomEnd else 0f
+    // The bubble below starts one pill height in from the pair's bottom end.
+    val bubbleBottom = if (bubbleBelow) clear - (half - pillHeightDp) else 0f
+    val bottom = maxOf(0f, iconBottom, bubbleBottom)
     // The bubble above ends one pill height in from the pair's top end.
-    val top = if (splitDp > 0f && bubbleAbove) (clear - (half - pillHeightDp)).coerceAtLeast(0f) else 0f
+    val bubbleTop = if (splitDp > 0f && bubbleAbove) clear - (half - pillHeightDp) else 0f
+    val topEnd = half - if (bubbleAbove) splitDp else 0f
+    val contentTop = if (topContentDp > 0f) clear + topContentDp - topEnd else 0f
+    val top = maxOf(0f, bubbleTop, contentTop)
     return StickReach(top, bottom)
 }
+
+/** The column the lit permission dots take at the top end of the stuck pill, 0 with none lit. */
+internal fun stickDotsColumnDp(usage: PermissionUsage, heightDp: Int): Float {
+    if (usage.count == 0) return 0f
+    // The microphone's slot holds the deafen button, which is bigger than a dot.
+    val micExtra = if (usage.microphone) heightDp * 0.20f else 0f
+    // The dots keep the same distance from the pill's end as on the normal pill.
+    val endExtra = permissionDotEndInsetDp(heightDp) - heightDp * STICK_ICON_INSET_FRACTION
+    return usage.count * heightDp * (0.20f + 0.14f) + heightDp * 0.06f + micExtra + endExtra
+}
+
+/** The length the content at the top end of the stuck pill takes, 0 when there is none. */
+internal fun stickTopContentDp(
+    heightDp: Int,
+    usage: PermissionUsage,
+    buttons: Int,
+    hasText: Boolean,
+): Float {
+    val gapDp = heightDp * STICK_ICON_INSET_FRACTION
+    val contentDp = when {
+        buttons > 0 -> buttons * badgeSizeFor(heightDp).value + (buttons - 1) * gapDp
+        hasText -> heightDp * STICK_TEXT_HEIGHT_FRACTION
+        else -> 0f
+    }
+    val dotsDp = stickDotsColumnDp(usage, heightDp)
+    if (contentDp == 0f && dotsDp == 0f) return 0f
+    return heightDp * STICK_ICON_INSET_FRACTION + dotsDp + contentDp
+}
+
+/** The height of the stuck pill's line of text, as a fraction of its thickness. */
+private const val STICK_TEXT_HEIGHT_FRACTION = 0.45f
 
 /** The icon's distance from the stuck pill's end, as a fraction of its thickness. */
 internal const val STICK_ICON_INSET_FRACTION = 0.14f

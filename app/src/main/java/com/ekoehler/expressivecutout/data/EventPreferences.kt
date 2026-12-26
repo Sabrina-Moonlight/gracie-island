@@ -145,7 +145,7 @@ class EventPreferences(private val context: Context) : JsonSerializable {
             put("colors", colors.first().toJsonObject { it.serialize() })
             put("hotspotCountEnabled", hotspotCountEnabled.first())
             put("hotspotCountStyle", hotspotCountStyle.first().toJson())
-            hotspotTurnOffColor.first()?.let { put("hotspotTurnOffColor", it.serialize()) }
+            put("hotspotTurnOffColor", hotspotTurnOffColor.first()?.serialize() ?: JSONObject.NULL)
         }.toString()
     }
 
@@ -188,7 +188,13 @@ class EventPreferences(private val context: Context) : JsonSerializable {
             }
             if (obj.has("hotspotCountEnabled")) prefs[HOTSPOT_COUNT_ENABLED_KEY] = obj.getBoolean("hotspotCountEnabled")
             obj.optJSONObject("hotspotCountStyle")?.let { prefs[HOTSPOT_COUNT_STYLE_KEY] = it.toString() }
-            obj.optString("hotspotTurnOffColor").takeIf { it.isNotEmpty() }?.let { prefs[HOTSPOT_TURN_OFF_COLOR_KEY] = it }
+            // A null is the default colour and clears a custom one; a backup without the field keeps it.
+            if (obj.isNull("hotspotTurnOffColor")) {
+                if (obj.has("hotspotTurnOffColor")) prefs.remove(HOTSPOT_TURN_OFF_COLOR_KEY)
+            } else {
+                obj.optString("hotspotTurnOffColor").takeIf { it.isNotEmpty() }
+                    ?.let { prefs[HOTSPOT_TURN_OFF_COLOR_KEY] = it }
+            }
             if (obj.has("dynamicColor")) prefs[DYNAMIC_COLOR_KEY] = obj.getBoolean("dynamicColor")
             if (obj.has("dynamicColorRole") && !obj.isNull("dynamicColorRole")) {
                 runCatching { DynamicRole.valueOf(obj.optString("dynamicColorRole")) }.getOrNull()

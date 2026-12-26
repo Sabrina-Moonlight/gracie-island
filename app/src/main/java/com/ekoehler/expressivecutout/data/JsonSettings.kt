@@ -69,15 +69,13 @@ object JsonSettings {
             ?: return ImportResult.NOT_A_SETTINGS_FILE
         if (!looksLikeOurs(root, sections.keys)) return ImportResult.NOT_A_SETTINGS_FILE
 
-        return try {
-            for ((label, store) in sections) {
-                val section = root.optJSONObject(label) ?: continue
-                runCatching { store.fromJson(section.toString()) }
-            }
-            ImportResult.SUCCESS
-        } catch (e: Exception) {
-            ImportResult.ERROR
+        // One broken section does not stop the rest, but the import must not then claim success.
+        var failed = false
+        for ((label, store) in sections) {
+            val section = root.optJSONObject(label) ?: continue
+            runCatching { store.fromJson(section.toString()) }.onFailure { failed = true }
         }
+        return if (failed) ImportResult.ERROR else ImportResult.SUCCESS
     }
 
     /**

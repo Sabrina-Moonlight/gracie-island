@@ -133,7 +133,8 @@ object Permissions {
             if (!isPhoneStateGranted(context)) add("pm grant $pkg $PHONE_STATE")
         }
         val bluetooth = grantBluetoothWithShizuku(context)
-        return commands.all(ShizukuState::runAsShell) && bluetooth
+        // Every command runs: [all] on the commands would stop at the first one that failed.
+        return commands.map(ShizukuState::runAsShell).all { it } && bluetooth
     }
 
     private fun Context.startActivitySafely(intent: Intent): Boolean = runCatching {

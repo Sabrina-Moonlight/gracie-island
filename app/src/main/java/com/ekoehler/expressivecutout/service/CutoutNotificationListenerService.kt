@@ -244,6 +244,26 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         // Registered up front, not when a call starts: a dialer's leftover call notification has to
         // be recognisable as stale on the very first post we see of it.
         traceCall("listener connected; call state registered=${callStateMonitor.start(::onCallStateIdle)}")
+        dropEndedTiles()
+    }
+
+    /**
+     * Clears a call or timer tile whose notification went away while the listener was not
+     * connected: its removal was never reported, so nothing else would take the tile down.
+     */
+    private fun dropEndedTiles() {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        if (OnCallBus.state.value != null &&
+            active.none { CallNotificationParser.isCall(it) && !isStaleCall(it) }
+        ) {
+            currentCallKey = null
+            OnCallBus.update(null)
+            stopCallWatchdog()
+        }
+        if (RunningTimerBus.state.value != null && active.none { TimerNotificationParser.isTimer(it) }) {
+            currentTimerKey = null
+            RunningTimerBus.update(null)
+        }
     }
 
     /**

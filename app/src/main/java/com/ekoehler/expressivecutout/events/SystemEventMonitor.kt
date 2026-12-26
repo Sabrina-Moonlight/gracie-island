@@ -254,6 +254,11 @@ class SystemEventMonitor(
                 }
                 ACTION_WIFI_AP_STATE_CHANGED -> {
                     val state = intent.getIntExtra(EXTRA_WIFI_AP_STATE, 0)
+                    // The last state is handed over on registering: an off hotspot is not news.
+                    if (isInitialStickyBroadcast && state == WIFI_AP_STATE_DISABLED) {
+                        HotspotClients.setHotspotOn(false)
+                        return
+                    }
                     if (state == WIFI_AP_STATE_ENABLED) {
                         HotspotClients.setHotspotOn(true)
                         emit(
@@ -436,6 +441,11 @@ class SystemEventMonitor(
         )
 
         // These are all protected system broadcasts, so the receiver is exported.
+        // The ringer mode is also handed over on registering. Silent and vibrate are still shown,
+        // as their event may be pinned, but a phone that rings normally has nothing to announce.
+        lastRingerMode = audioManager?.ringerMode
+            ?.takeIf { it == AudioManager.RINGER_MODE_NORMAL } ?: -1
+
         ContextCompat.registerReceiver(
             context,
             broadcastReceiver,

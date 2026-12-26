@@ -122,6 +122,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -740,13 +741,15 @@ fun DynamicIsland(
 
     // "Mini player" / "Mini call": while music plays or a call is connected, the normal cutout
     // shrinks to a tiny pill. Every other event keeps the normal (or expanded) cutout the user chose.
-    val isTiny = !emptyPill && !isExpanded &&
+    // Stuck to the camera a tiny pill's lone glyph would sit under the hole, so it is drawn as
+    // a normal stuck pill.
+    val isTiny = !emptyPill && !isExpanded && !isStickToCamera &&
         shownEvent?.usesTinyCutout(callOngoing = liveCall?.ongoing == true) == true
 
     // A connected call splits in two: a narrow pill and the detached hang-up capsule beside it.
     // Never beside the resting empty pill: the dialer taking the call full screen clears the cutout
     // while [shownEvent] still holds the call, and the capsule would hang on beside nothing.
-    val callSplit = !emptyPill && usesSplitCallCutout(
+    val callSplit = !emptyPill && !isStickToCamera && usesSplitCallCutout(
         event = shownEvent,
         callOngoing = liveCall?.ongoing == true,
         expanded = isExpanded,
@@ -829,6 +832,8 @@ fun DynamicIsland(
     val dims = when {
         emptyPill && !isExpanded -> emptyPillCutout
         isTiny -> collapsed.asTinyCutout(displayWidthDp, cameraRightEdgeDp)
+        // Stuck to the camera a call runs down the screen's side like any other event.
+        isCall && isStickToCamera -> collapsed
         callTwoRow -> expanded
         // A tapped-open connected call takes the full expanded cutout for its controls.
         isCall && isExpanded -> expanded
@@ -1214,6 +1219,17 @@ fun DynamicIsland(
         pillHeightDp = collapsed.heightDp,
         badgeDp = if (emptyPill && emptyIcon == null) 0f else badgeSizeFor(collapsed.heightDp).value,
         cameraHalfDp = cameraHalfHeightDp,
+        topContentDp = stickTopContentDp(
+            heightDp = collapsed.heightDp,
+            usage = if (showPermissionDots) permissionUsage else PermissionUsage(),
+            buttons = when {
+                emptyPill -> 0
+                isCall -> shownEvent?.stuckCallActions(callIncoming)?.size ?: 0
+                shownEvent?.stickButton == true -> 1
+                else -> 0
+            },
+            hasText = !emptyPill && shownEvent?.stickText == true,
+        ),
     )
     val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f + stickReach.extraDp).dp - satelliteSplitDp.dp
         else (dims.heightDp + heightBonus).dp
@@ -1244,12 +1260,7 @@ fun DynamicIsland(
     // of the column the lit dots occupy.
     val stickDotsRoomDp by animateDpAsState(
         if (isStickToCamera && showPermissionDots) {
-            // The dots keep the same distance from the pill's end as on the normal pill, so the button
-            // below them steps down by that extra margin whenever a dot is lit.
-            (permissionUsage.count * collapsed.heightDp * (0.20f + 0.14f) + collapsed.heightDp * 0.06f +
-                // The microphone's slot holds the deafen button, which is bigger than a dot.
-                (if (permissionUsage.microphone) collapsed.heightDp * 0.20f else 0f) +
-                (if (permissionUsage.count > 0) permissionDotEndInsetDp(collapsed.heightDp) - collapsed.heightDp * 0.14f else 0f)).dp
+            stickDotsColumnDp(permissionUsage, collapsed.heightDp).dp
         } else {
             0.dp
         },
@@ -1696,6 +1707,13 @@ fun DynamicIsland(
                                         heightDp = collapsed.heightDp,
                                         iconPop = iconPop,
                                     )
+                                } else if (e.call != null && isStickToCamera) {
+                                    StuckCallContent(
+                                        event = e,
+                                        call = e.call,
+                                        heightDp = collapsed.heightDp,
+                                        onAction = onAction,
+                                    )
                                 } else if (e.call != null) {
                                     if (content.expanded) {
                                         CallExpandedContent(
@@ -1864,7 +1882,7 @@ fun DynamicIsland(
             ?: shownEvent?.actions?.firstOrNull()
         val capsuleCall = shownEvent?.call
         val capsuleReveal = minOf(reveal.value, callSplitReveal.value)
-        if (capsuleCall != null && capsuleReveal > 0.01f) {
+        if (!isStickToCamera && capsuleCall != null && capsuleReveal > 0.01f) {
             val capsuleWidthDp = callSplitHangUpWidthDp(dims.heightDp)
             val step = revealWidth / 2 + callSplitGapDp(notched).dp + (capsuleWidthDp / 2).dp
             // Dropped and shortened by the same amount beside a notch, so it keeps the notch's own
@@ -2886,6 +2904,14 @@ internal fun EventBadge(
         else -> IconBadge(event = event, badgeSize = badgeSize, iconSize = iconSize, modifier = modifier)
     }
 }
+
+/** Whether the collapsed pill of this event carries a transport button. */
+private val IslandEvent.stickButton: Boolean
+    get() = media?.let { it.rightButton && !it.miniPlayer } == true
+
+/** Whether this event shows a line of text while stuck to the camera. */
+private val IslandEvent.stickText: Boolean
+    get() = showsTextWhenStuck && trailingText != null && timer == null && progressData == null && !stickButton
 
 /**
  * The collapsed pill's contents: the badge, the label, and whatever the live tiles want to put
@@ -4883,7 +4909,10 @@ private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Flo
                     at = (at + 1.dp.toPx()).coerceAtMost(x)
                     body.lineTo(at, waveY(at))
                 }
-                drawPath(body, color, style = Stroke(width = track, cap = StrokeCap.Round))
+                // The round cap is wider than the head, so the body is cut where the head is centred.
+                clipRect(right = x) {
+                    drawPath(body, color, style = Stroke(width = track, cap = StrokeCap.Round))
+                }
             }
             val restStart = x + handle / 2f + gap
             if (restStart < size.width) {
@@ -5378,6 +5407,73 @@ private fun CallNormalContent(
         CallSplitRowContent(event = event, call = call, onCall = onCall, heightDp = heightDp)
     } else {
         CallSingleRowContent(event = event, call = call, onCall = onCall, incoming = incoming, onAction = onAction)
+    }
+}
+
+/** The buttons of a call stuck to the camera: answer and decline while ringing, else hang up. */
+internal fun IslandEvent.stuckCallActions(incoming: Boolean): List<IslandAction> {
+    if (call?.showActions != true) return emptyList()
+    val hangUp = actions.firstOrNull { it.destructive } ?: actions.firstOrNull()
+    val answer = if (incoming) actions.firstOrNull { it.answer } else null
+    return listOfNotNull(answer, hangUp).distinct()
+}
+
+/**
+ * A call on the pill stuck to the camera: the caller at the bottom end and the call buttons at the
+ * top one, leaving the middle to the camera hole. There is no room for the name or the clock.
+ */
+@Composable
+private fun StuckCallContent(
+    event: IslandEvent,
+    call: CallTileOptions,
+    heightDp: Int,
+    onAction: (IslandAction) -> Unit,
+) {
+    val onCall by OnCallBus.state.collectAsStateWithLifecycle()
+    val incoming = onCall?.ongoing == false
+    val gap = (heightDp * STICK_ICON_INSET_FRACTION).dp
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        EventBadge(
+            event = event,
+            badgeSize = badgeSizeFor(heightDp),
+            iconSize = badgeIconSizeFor(heightDp),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = gap),
+        )
+        Column(
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            event.stuckCallActions(incoming).forEach { action ->
+                val answers = incoming && action.answer
+                val fill = when {
+                    answers -> call.incomingAnswerColor
+                    incoming -> call.incomingHangUpColor
+                    else -> call.hangUpColor
+                }.resolve()
+                val interaction = remember { MutableInteractionSource() }
+                Surface(
+                    onClick = { onAction(action) },
+                    interactionSource = interaction,
+                    shape = CircleShape,
+                    color = fill,
+                    contentColor = if (fill.luminance() > 0.5f) PILL_TEXT_COLOR_DARK else PILL_TEXT_COLOR,
+                    modifier = Modifier.size(badgeSizeFor(heightDp)).pressScale(interaction),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (answers) Icons.Rounded.Call else Icons.Rounded.CallEnd,
+                            contentDescription = when {
+                                answers -> "Answer"
+                                incoming -> "Decline"
+                                else -> stringResource(R.string.phone_hang_up)
+                            },
+                            modifier = Modifier.size(badgeIconSizeFor(heightDp)),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
