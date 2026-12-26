@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** The voice-chat app whose audio the deafen button silences when the call app is not known. */
 private const val DEFAULT_VOICE_APP = "com.discord"
@@ -33,8 +34,8 @@ private const val LIFT_ATTEMPTS = 3
 /** Pause before the system is asked whether the silence is really gone, so it has applied it. */
 private const val LIFT_SETTLE_MS = 250L
 
-/** Taps closer together than this count as one, so a bounced touch can't undo its own toggle. */
-private const val TOGGLE_DEBOUNCE_MS = 600L
+/** Taps closer together than this count as one, so a double tap can't undo its own toggle. */
+private const val TOGGLE_DEBOUNCE_MS = 1_000L
 
 /**
  * The in-call audio route behind the expanded phone tile's Mute and Speaker buttons. Dialers expose
@@ -65,19 +66,25 @@ object CallAudioBus {
     private val deafenLock = Any()
 
     /** The app whose audio [toggleDeafen] silenced through Shizuku, or null when nothing is held. */
+    @Volatile
     private var silencedApp: String? = null
 
     /** Whether the voice-call stream was muted by [toggleDeafen] as the fallback, without Shizuku. */
+    @Volatile
     private var streamMutedByUs = false
 
     /** The voice-call volume before the fallback muted it, put back when the call is audible again. */
     private var savedCallVolume: Int? = null
 
     /** Whether the microphone was muted by [toggleDeafen] (it was open before), so only then is it opened again. */
+    @Volatile
     private var micMutedByUs = false
 
     /** When the last accepted tap happened, on the monotonic clock. */
     private var lastToggleMs = 0L
+
+    /** True while a tap is still being applied; further taps are ignored until it is done. */
+    private val deafenBusy = AtomicBoolean(false)
 
     /** Kept so [releaseDeafen] can run from [OnCallBus], which has no context of its own. */
     private var appContext: Context? = null
@@ -89,7 +96,7 @@ object CallAudioBus {
         _muted.value = audio.isMicrophoneMute
         _speakerOn.value = audio.speakerOn
         // The button must show what is really held, not what an earlier tap hoped for.
-        _deafened.value = silencedApp != null || streamMutedByUs
+        if (!deafenBusy.get()) _deafened.value = silencedApp != null || streamMutedByUs
         healStaleSilence()
     }
 
@@ -167,22 +174,31 @@ object CallAudioBus {
      * the call on a stream the platform volume cannot reliably mute, so with Shizuku ready the app's
      * own audio is switched off through its `PLAY_AUDIO` app op, which the system applies to the
      * sound already playing. Without Shizuku, or for a call app that is not a voice chat, it falls
-     * back to muting the voice-call stream. The flow flips at once and is corrected if that failed.
+     * back to muting the voice-call stream. The button and the microphone change on the tap itself,
+     * without waiting for the shell, and are corrected if the audio part failed.
      */
     fun toggleDeafen(context: Context) {
         appContext = context.applicationContext
         val now = SystemClock.elapsedRealtime()
         if (now - lastToggleMs < TOGGLE_DEBOUNCE_MS) return
+        if (!deafenBusy.compareAndSet(false, true)) return
         lastToggleMs = now
+        // Decided from what was really applied, never from the flow the button reads.
+        val silence = silencedApp == null && !streamMutedByUs
+        _deafened.value = silence
+        if (silence) muteMic() else unmuteMic()
         scope.launch {
-            synchronized(deafenLock) {
-                // Decided from what was really applied, never from the flow the button reads.
-                val silence = silencedApp == null && !streamMutedByUs
-                // Shown at once, then corrected with what the system really did.
-                _deafened.value = silence
-                val silent = if (silence) silenceCall() else restoreCall()
-                _deafened.value = silent
-                if (silent != silence) reportFailure()
+            try {
+                synchronized(deafenLock) {
+                    val silent = if (silence) silenceAudio() else restoreAudio()
+                    _deafened.value = silent
+                    if (silent != silence) {
+                        if (silent) muteMic() else unmuteMic()
+                        reportFailure()
+                    }
+                }
+            } finally {
+                deafenBusy.set(false)
             }
         }
     }
@@ -198,18 +214,16 @@ object CallAudioBus {
 
     /** Called when the call ends: the silence outlives the call, so it must be lifted here. */
     fun releaseDeafen() {
-        if (silencedApp == null && !streamMutedByUs) {
-            if (micMutedByUs) scope.launch { synchronized(deafenLock) { unmuteMic() } }
-            return
+        // Checked under the lock, so a silence still being applied is lifted too.
+        scope.launch {
+            synchronized(deafenLock) {
+                if (silencedApp != null || streamMutedByUs) {
+                    _deafened.value = restoreCall()
+                } else {
+                    unmuteMic()
+                }
+            }
         }
-        scope.launch { synchronized(deafenLock) { _deafened.value = restoreCall() } }
-    }
-
-    /** Silences the call and the microphone, and returns whether the call is now silent. */
-    private fun silenceCall(): Boolean {
-        val silent = silenceAudio()
-        if (silent) muteMic()
-        return silent
     }
 
     /** Deafening also mutes the microphone, unless the user had already muted it themselves. */
@@ -231,7 +245,7 @@ object CallAudioBus {
         _muted.value = audio.isMicrophoneMute
     }
 
-    /** The part of [silenceCall] that silences what the other side says. */
+    /** Silences what the other side says, and returns whether that worked. */
     private fun silenceAudio(): Boolean {
         val callApp = OnCallBus.state.value?.packageName
         val voiceApp = (callApp ?: DEFAULT_VOICE_APP).takeIf { it == DEFAULT_VOICE_APP }
@@ -249,7 +263,7 @@ object CallAudioBus {
     }
 
     /**
-     * Undoes whatever [silenceCall] did, and returns whether the call is still silent. The voice app
+     * Undoes a deafen, and returns whether the call is still silent. The voice app
      * is always let through, even when nothing is remembered as silenced. If the system still holds
      * the silence after every try, it stays remembered and this returns true, so the button tells the
      * truth and the next tap tries again.

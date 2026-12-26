@@ -32,6 +32,11 @@ android {
     }
 
     buildTypes {
+        // The APK people install is this one. A debuggable build runs Compose far slower (no ahead of time
+        // compilation, extra checks), which showed as heavy lag when the island opened.
+        debug {
+            isDebuggable = false
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
@@ -39,6 +44,11 @@ android {
                 "proguard-rules.pro",
             )
         }
+    }
+
+    // A non-debuggable build would otherwise run the release lint check and could stop on old warnings.
+    lint {
+        checkReleaseBuilds = false
     }
 
     compileOptions {

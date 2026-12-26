@@ -275,7 +275,7 @@ private const val PROGRESS_BAR_TOP_GAP_DP = 6
 private const val ACTIONS_ROW_SPACING_DP = 12
 
 /** How far the island must be dragged up or down before a vertical swipe fires its gesture action. */
-private const val SWIPE_VERTICAL_THRESHOLD_DP = 24
+internal const val SWIPE_VERTICAL_THRESHOLD_DP = 24
 
 /**
  * How far the expanded card may stretch downward under a swipe down. The overlay window keeps this
@@ -533,6 +533,7 @@ fun DynamicIsland(
     isRotation270: Boolean = false,
     /** Landscape only: which side of the screen the camera is on, so a swipe knows which way "toward it" is. */
     cameraOnRight: Boolean = false,
+    cameraHalfHeightDp: Float = 0f,
     /** Landscape only: swiping the collapsed pill toward the camera calls this (the pill sticks to the camera). Null = off. */
     onSwipeToCamera: (() -> Unit)? = null,
     /** Landscape only: swiping the stuck-to-camera pill up calls this (the pill goes back to the centre). Null = off. */
@@ -1190,7 +1191,15 @@ fun DynamicIsland(
     val targetWidth = if (isStickToCamera) collapsed.heightDp.dp
         else split?.edges?.widthDp?.dp ?: (displayWidthExactDp * dims.widthPercent / 100f).dp + (collapsedTrailingGrowthDp * 2).dp +
             (statusDotGrowthDp * 2).dp + (textGrowthDp * 2).dp - satelliteSplitDp.dp
-    val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f).dp - satelliteSplitDp.dp
+    val stickReach = stickCameraReach(
+        lengthDp = displayWidthDp * dims.widthPercent / 100f,
+        splitDp = satelliteSplitDp.toFloat(),
+        bubbleAbove = satellitePosition == SatellitePosition.RIGHT,
+        pillHeightDp = collapsed.heightDp,
+        badgeDp = if (emptyPill && emptyIcon == null) 0f else badgeSizeFor(collapsed.heightDp).value,
+        cameraHalfDp = cameraHalfHeightDp,
+    )
+    val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f + stickReach.extraDp).dp - satelliteSplitDp.dp
         else (dims.heightDp + heightBonus).dp
     val width by animateDpAsState(targetWidth, spec, label = "islandWidth")
     // The status dot sits at the pill's trailing end, the mirror of the badge on the leading end, and
@@ -1257,9 +1266,9 @@ fun DynamicIsland(
         else split?.edges?.centerDp?.dp ?: (dims.offsetXDp.dp + satelliteShiftDp.dp),
         spec, label = "islandOffsetX"
     )
-    // Stuck to the camera "left" of the pill is above it, so the step aside happens downwards.
+    // Stuck to the camera "right" of the pill is above it, so the step is the mirror of the usual one.
     val offsetY by animateDpAsState(
-        if (isStickToCamera) satelliteShiftDp.dp else dims.offsetYDp.dp, spec, label = "islandOffsetY",
+        if (isStickToCamera) (stickReach.shiftDp - satelliteShiftDp).dp else dims.offsetYDp.dp, spec, label = "islandOffsetY",
     )
     // In window mode the sliding island rounds itself; the window it slides in keeps the corners the
     // cutout was given in Size & position.
@@ -1552,6 +1561,11 @@ fun DynamicIsland(
                             pullStretch = pullStretch,
                             scope = scope,
                             motion = motion,
+                            musicPill = shownEvent?.media != null && !isExpanded && forcedExpanded == null &&
+                                !isStickToCamera,
+                            onPlayPause = {
+                                if (vibrateOnTap) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
                         )
                         .islandSwipeToDismiss(
                             event = shownEvent,
@@ -1794,7 +1808,7 @@ fun DynamicIsland(
                     .padding(start = stickPaddingStart, end = stickPaddingEnd)
                     .offset(
                         x = if (isStickToCamera) 0.dp else offsetX + towardsBubble,
-                        y = if (isStickToCamera) offsetY + towardsBubble else offsetY,
+                        y = if (isStickToCamera) offsetY - towardsBubble else offsetY,
                     ),
             ) {
                 SatelliteBubble(
@@ -1969,11 +1983,16 @@ private fun Modifier.islandVerticalSwipe(
     pullStretch: Animatable<Float, AnimationVector1D>,
     scope: CoroutineScope,
     motion: IslandMotion,
-): Modifier = pointerInput(forcedExpanded, replying, emptyPill, event?.id, upAction, downAction, isExpanded, stickUp != null) {
+    musicPill: Boolean = false,
+    onPlayPause: () -> Unit = {},
+): Modifier = pointerInput(
+    forcedExpanded, replying, emptyPill, event?.id, upAction, downAction, isExpanded, stickUp != null, musicPill,
+) {
     val idle = upAction == GestureAction.NONE && downAction == GestureAction.NONE
     // [stickUp] is the stuck-to-camera pill's own gesture: a swipe up sends it back to the centre.
     // It replaces the normal up/down actions there and works whatever the pill is showing.
-    if (stickUp == null && (forcedExpanded != null || idle || emptyPill)) return@pointerInput
+    // On the collapsed music pill either direction pauses or resumes, in place of the two actions.
+    if (stickUp == null && (forcedExpanded != null || (idle && !musicPill) || emptyPill)) return@pointerInput
 
     val threshold = SWIPE_VERTICAL_THRESHOLD_DP.dp.toPx()
     val stretches = isExpanded && !replying
@@ -1997,6 +2016,8 @@ private fun Modifier.islandVerticalSwipe(
             springBack(tracker.calculateVelocity().y)
             if (stickUp != null) {
                 if (dragTotal <= -threshold) stickUp()
+            } else if (musicPill) {
+                if (playPauseBySwipe(dragTotal, threshold)) onPlayPause()
             } else if (!replying) {
                 if (dragTotal <= -threshold) {
                     perform(upAction)
@@ -4789,6 +4810,8 @@ private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Flo
             val gap = MEDIA_SEEK_GAP_DP.dp.toPx()
             val outer = CornerRadius(track / 2f)
             val inner = CornerRadius(MEDIA_SEEK_INNER_CORNER_DP.dp.toPx())
+            // An island opening from the narrow stuck-to-camera pill starts with no room for the bar.
+            if (size.width < handle) return@Canvas
             val top = (size.height - track) / 2f
             val x = (size.width * shown).coerceIn(handle / 2f, size.width - handle / 2f)
 

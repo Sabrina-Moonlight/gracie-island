@@ -2,6 +2,7 @@ package com.ekoehler.expressivecutout.overlay
 
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
@@ -50,6 +51,18 @@ internal fun SatelliteBubble(
                     onDragEnd = {
                         if (canSkipBySwipe()) skipBySwipe(dragTotal, MUSIC_SKIP_THRESHOLD.toPx())
                     },
+                ) { change, dragAmount ->
+                    dragTotal += dragAmount
+                    change.consume()
+                }
+            }
+            // And pauses or resumes with a swipe up or down.
+            .pointerInput(event.media != null) {
+                if (event.media == null) return@pointerInput
+                var dragTotal = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { dragTotal = 0f },
+                    onDragEnd = { playPauseBySwipe(dragTotal, SWIPE_VERTICAL_THRESHOLD_DP.dp.toPx()) },
                 ) { change, dragAmount ->
                     dragTotal += dragAmount
                     change.consume()

@@ -199,6 +199,9 @@ class IslandOverlayController(private val context: Context) {
      */
     private val cameraLeftEdgeDp = MutableStateFlow(measureCameraLeftEdgeDp())
 
+    /** Half the camera's height on a landscape screen, 0 otherwise: what the stuck pill steps past. */
+    private val cameraHalfHeightDp = MutableStateFlow(measureCameraHalfHeightDp())
+
     /**
      * The orientation the live window geometry was built for, so [onOrientationChanged] only reacts
      * to an actual portrait <-> landscape flip. Also the single source of truth for the current
@@ -750,6 +753,7 @@ class IslandOverlayController(private val context: Context) {
         displayWidthExactDp.value = displayWidthPx / density
         cameraRightEdgeDp.value = measureCameraRightEdgeDp()
         cameraLeftEdgeDp.value = measureCameraLeftEdgeDp()
+        cameraHalfHeightDp.value = measureCameraHalfHeightDp()
         cameraOnRightState.value =
             (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
     }
@@ -863,6 +867,7 @@ class IslandOverlayController(private val context: Context) {
                 val exactWidthDp by displayWidthExactDp.collectAsStateWithLifecycle()
                 val cameraRightDp by cameraRightEdgeDp.collectAsStateWithLifecycle()
                 val cameraLeftDp by cameraLeftEdgeDp.collectAsStateWithLifecycle()
+                val cameraHalfDp by cameraHalfHeightDp.collectAsStateWithLifecycle()
                 val orientation by orientationState.collectAsStateWithLifecycle()
                 val rotation by rotationState.collectAsStateWithLifecycle()
                 val snapGeometry by rotationSnapState.collectAsStateWithLifecycle()
@@ -968,6 +973,7 @@ class IslandOverlayController(private val context: Context) {
                             satellite = satellite,
                             satellitePosition = behaviour.satellitePosition,
                             cameraOnRight = cameraOnRight,
+                            cameraHalfHeightDp = cameraHalfDp,
                             onSwipeToCamera = if (orientation == Configuration.ORIENTATION_LANDSCAPE &&
                                 (behaviour.horizontalCutoutMode == HorizontalCutoutMode.CENTER ||
                                     behaviour.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY)
@@ -1918,21 +1924,22 @@ class IslandOverlayController(private val context: Context) {
 
     /**
      * The bubble's rectangle when the island is stuck to the camera: the pair runs down the screen's
-     * side, so the bubble sits above the pill (the "left" setting) or below it.
+     * side, so the bubble sits above the pill (the "right" setting) or below it.
      */
     private fun stuckSatelliteTouchRect(viewWidth: Int, viewHeight: Int): Rect {
         val collapsed = layoutState.value.collapsed
         val splitPx = (satelliteSplitDp() * density).toInt()
         val diameterPx = (collapsed.heightDp * density).toInt()
         val gapPx = (SATELLITE_GAP_DP * density).toInt()
-        val lengthPx = (displayWidthDp.value * (collapsed.widthPercent / 100f) * density).toInt() - splitPx
+        val reach = currentStickReach()
+        val lengthPx = ((displayWidthDp.value * (collapsed.widthPercent / 100f) + reach.extraDp) * density).toInt() - splitPx
         val margin = (STICK_TOUCH_MARGIN_DP * density).toInt()
         val edgePx = (collapsed.offsetYDp * density).toInt()
         val cameraOnRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
         val left = if (cameraOnRight) viewWidth - edgePx - diameterPx else edgePx
-        val pillCenterY = viewHeight / 2 + satelliteShiftPx(splitPx)
+        val pillCenterY = viewHeight / 2 - satelliteShiftPx(splitPx) + (reach.shiftDp * density).toInt()
         val step = lengthPx / 2 + gapPx + diameterPx / 2
-        val centerY = if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) {
+        val centerY = if (behaviourState.value.satellitePosition == SatellitePosition.RIGHT) {
             pillCenterY - step
         } else {
             pillCenterY + step
@@ -1960,14 +1967,15 @@ class IslandOverlayController(private val context: Context) {
             val margin = (STICK_TOUCH_MARGIN_DP * density).toInt()
             val widthPx = (dims.heightDp * density).toInt()
             val splitPx = (satelliteSplitDp() * density).toInt()
-            val lengthPx = ((displayWidthDp.value * (dims.widthPercent / 100f) + dims.notchOverhangDp * 2) *
-                density).toInt() - splitPx
+            val reach = currentStickReach()
+            val lengthPx = ((displayWidthDp.value * (dims.widthPercent / 100f) + dims.notchOverhangDp * 2 +
+                reach.extraDp) * density).toInt() - splitPx
             val edgePx = (dims.offsetYDp * density).toInt()
             // The strip sits against the edge the camera is on: the left one unless the display is
             // turned the other way, mirroring how [DynamicIsland] aligns it.
             val cameraOnRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
             val left = if (cameraOnRight) viewWidth - edgePx - widthPx else edgePx
-            val top = (viewHeight - lengthPx) / 2 + satelliteShiftPx(splitPx)
+            val top = (viewHeight - lengthPx) / 2 - satelliteShiftPx(splitPx) + (reach.shiftDp * density).toInt()
             return Rect(
                 (left - margin).coerceAtLeast(0),
                 (top - margin).coerceAtLeast(0),
@@ -2007,7 +2015,7 @@ class IslandOverlayController(private val context: Context) {
         if (isStickToCamera) {
             // Stuck to the camera the island runs down the screen, so its ears grow this axis.
             val islandLengthDp = displayWidthDp.value * (layout.collapsed.widthPercent / 100f) +
-                layout.collapsed.notchOverhangDp * 2
+                layout.collapsed.notchOverhangDp * 2 + stickWindowExtraDp(layout.collapsed)
             return ((islandLengthDp + TOUCH_MARGIN_DP * 2) * density).toInt()
         }
         val collapsed = layout.collapsed
@@ -2028,7 +2036,7 @@ class IslandOverlayController(private val context: Context) {
         val dims = effectiveDims(layout, expanded)
         if (isStickToCamera) {
             val islandLengthDp = displayWidthDp.value * (dims.widthPercent / 100f) +
-                dims.notchOverhangDp * 2
+                dims.notchOverhangDp * 2 + stickWindowExtraDp(dims)
             return ((islandLengthDp + TOUCH_MARGIN_DP * 2) * density).toInt()
         }
         val bonus = currentHeightBonusDp(expanded)
@@ -3747,6 +3755,44 @@ class IslandOverlayController(private val context: Context) {
         return (bounds.left - widthPx / 2f) / density
     }
 
+    private fun measureCameraHalfHeightDp(): Float {
+        val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return 0f
+        val (widthPx, heightPx) = currentScreenSizePx()
+        if (widthPx <= heightPx) return 0f
+        return (bounds.height() / 2f / density).coerceAtMost(MAX_CAMERA_HALF_DP)
+    }
+
+    /** How much the stuck pill grows to clear the camera, see [stickCameraReach]. */
+    private fun stickReach(dims: IslandDimensions, splitDp: Int, bubbleAbove: Boolean, hasIcon: Boolean): StickReach =
+        stickCameraReach(
+            lengthDp = displayWidthDp.value * (dims.widthPercent / 100f),
+            splitDp = splitDp.toFloat(),
+            bubbleAbove = bubbleAbove,
+            pillHeightDp = dims.heightDp,
+            badgeDp = if (hasIcon) badgeSizeFor(dims.heightDp).value else 0f,
+            cameraHalfDp = cameraHalfHeightDp.value,
+        )
+
+    /** [stickReach] for what is on screen right now. */
+    private fun currentStickReach(): StickReach = stickReach(
+        dims = effectiveDims(layoutState.value, expanded = false),
+        splitDp = satelliteSplitDp(),
+        bubbleAbove = behaviourState.value.satellitePosition == SatellitePosition.RIGHT,
+        hasIcon = currentEvent.value != null ||
+            (behaviourState.value.showsWhenEmptyShowIcon && behaviourState.value.showsWhenEmptyIcon != null),
+    )
+
+    /**
+     * Window room past both ends of the stuck pill. Taken from the worst case rather than what is up
+     * now, so the window never has to be resized as a bubble comes and goes.
+     */
+    private fun stickWindowExtraDp(dims: IslandDimensions): Float {
+        val split = dims.heightDp + SATELLITE_GAP_DP
+        val below = stickReach(dims, split, bubbleAbove = false, hasIcon = true)
+        val above = stickReach(dims, split, bubbleAbove = true, hasIcon = true)
+        return maxOf(below.bottomDp, above.bottomDp, above.topDp) * 2f
+    }
+
     /**
      * Which edge the (rotated) landscape pill hugs. Derived from the camera cutout's real position
      * (left/right half of the landscape screen) so it tracks the actual hole, falling back to the
@@ -3839,6 +3885,9 @@ class IslandOverlayController(private val context: Context) {
         const val TOUCH_MARGIN_DP = 12
         /** The slack around the stuck-to-camera island that still takes touches: just the press scale. */
         const val STICK_TOUCH_MARGIN_DP = 2
+
+        /** Cap on the camera's half height, for phones that report a whole notch band as the cutout. */
+        const val MAX_CAMERA_HALF_DP = 32f
 
 
         /**
