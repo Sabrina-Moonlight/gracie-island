@@ -1625,7 +1625,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun observeVisibility() = scope.launch {
         combine(currentEvent, behaviourState, satelliteEvent, ::Triple).collect { (event, behaviour) ->
-            publishCutoutWidth()
+            syncWindowSize()
             setTouchable(
                 !previewPinned && (event != null || satelliteEvent.value != null ||
                     (behaviour.emptyPillActive)),
@@ -1696,9 +1696,15 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun publishCutoutWidth() {
         val kind = currentCutoutKind()
-        val grownForDots = permissionDotWidthBonusDp(expanded = false) > 0
+        val split = splitPillNow()
+        val splitBaseWidthDp = displayWidthExactDp.value * layoutState.value.collapsed.widthPercent / 100f
+        val splitOffsetDp = layoutState.value.collapsed.offsetXDp
+        // A split pill grows on one side only: past the pair's own right or left edge.
+        val grownForDots = permissionDotWidthBonusDp(expanded = false) > 0 ||
+            (split != null && split.edges.rightDp > splitOffsetDp + splitBaseWidthDp / 2f)
         val grownForStatusDot = statusDotGrowthDp(expanded = false) > 0 ||
-            textGrowthDp(expanded = false) > 0
+            textGrowthDp(expanded = false) > 0 ||
+            (split != null && split.edges.leftDp < splitOffsetDp - splitBaseWidthDp / 2f)
         val published = CutoutWidthBus.kind.value
         val grows = kind != null && (published == null || kind.ordinal > published.ordinal)
         cutoutWidthJob?.cancel()
@@ -1892,11 +1898,13 @@ class IslandOverlayController(private val context: Context) {
             notchOverhangPx(dims)
         val margin = (TOUCH_MARGIN_DP * density).toInt()
         val centerX = viewWidth / 2 + (dims.offsetXDp * density).toInt() + satelliteShiftPx(splitPx)
-        val step = pillWidthPx / 2 + gapPx + diameterPx / 2
+        val split = splitPillNow()
+        val pillCenterX = split?.let { viewWidth / 2 + (it.edges.centerDp * density).toInt() } ?: centerX
+        val step = (split?.let { (it.edges.widthDp * density).toInt() } ?: pillWidthPx) / 2 + gapPx + diameterPx / 2
         val satelliteCenterX = if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) {
-            centerX - step
+            pillCenterX - step
         } else {
-            centerX + step
+            pillCenterX + step
         }
         val topPx = (collapsed.offsetYDp * density).toInt()
         val bottomPx = topPx + diameterPx
@@ -1973,12 +1981,15 @@ class IslandOverlayController(private val context: Context) {
         val trailingGrowthPx = (statusDotGrowthDp(expanded) * density).toInt()
         val textGrowthPx = (textGrowthDp(expanded) * density).toInt()
         val splitPx = (satelliteSplitDp() * density).toInt()
-        val pillWidthPx = displayWidthPx * dims.widthPercent / 100 + dotBonusPx * 2 + trailingGrowthPx * 2 + textGrowthPx * 2 - splitPx +
-            notchOverhangPx(dims)
+        val split = if (expanded) null else splitPillNow()
+        val pillWidthPx = split?.let { (it.edges.widthDp * density).toInt() }
+            ?: (displayWidthPx * dims.widthPercent / 100 + dotBonusPx * 2 + trailingGrowthPx * 2 +
+                textGrowthPx * 2 - splitPx + notchOverhangPx(dims))
         val margin = (TOUCH_MARGIN_DP * density).toInt()
         // The pill grows evenly on both sides for the dots and the status dot, so its centre stays
         // put; a bubble beside it pushes the centre away by half of the width it gave up.
-        val centerX = viewWidth / 2 + (dims.offsetXDp * density).toInt() + satelliteShiftPx(splitPx)
+        val centerX = viewWidth / 2 + (split?.let { (it.edges.centerDp * density).toInt() }
+            ?: ((dims.offsetXDp * density).toInt() + satelliteShiftPx(splitPx)))
         val topPx = (dims.offsetYDp * density).toInt()
         val bottomPx = ((dims.offsetYDp + dims.heightDp + dims.bottomEarDp + bonusDp) * density).toInt()
         return Rect(
@@ -2059,7 +2070,16 @@ class IslandOverlayController(private val context: Context) {
             }
         // Never wider than the screen: a window that overhangs it gets re-placed by the system on every
         // resize, which slid the whole island sideways for a moment after a width change.
-        return ((islandWidthDp + WINDOW_MARGIN_DP * 2) * density).toInt().coerceAtMost(displayWidthPx)
+        // The window is centred, so a split pill that grew to one side needs that reach on both.
+        val splitReachDp = if (expanded) 0f else splitPillNow()?.edges?.let { edges ->
+            val bubbleDp = satelliteSplitDp()
+            val onLeft = behaviourState.value.satellitePosition == SatellitePosition.LEFT
+            2f * maxOf(
+                -edges.leftDp + if (onLeft) bubbleDp else 0,
+                edges.rightDp + if (onLeft) 0 else bubbleDp,
+            )
+        } ?: 0f
+        return ((maxOf(islandWidthDp, splitReachDp) + WINDOW_MARGIN_DP * 2) * density).toInt().coerceAtMost(displayWidthPx)
     }
 
     /**
@@ -2076,6 +2096,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun permissionDotWidthBonusDp(expanded: Boolean): Int {
         if (expanded) return 0
+        if (splitPillNow() != null) return 0
         if (!permissionDotEnabledState.value && !PermissionDotPreviewBus.active.value) return 0
         val event = currentEvent.value
         if (event?.call != null) return 0
@@ -2121,6 +2142,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun statusDotGrowthDp(expanded: Boolean): Int {
         if (expanded) return 0
+        if (splitPillNow() != null) return 0
         val event = currentEvent.value ?: return 0
         if (event.statusDotColor == null || !behaviourState.value.showStatusDot) return 0
         if (event.call != null || isTinyTile(event)) return 0
@@ -2206,6 +2228,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun textGrowthDp(expanded: Boolean): Int {
         if (expanded) return 0
+        if (splitPillNow() != null) return 0
         val event = currentEvent.value ?: return 0
         if (event.call != null || isTinyTile(event)) return 0
         val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
@@ -2318,6 +2341,38 @@ class IslandOverlayController(private val context: Context) {
         if (isTinyTile()) return 0
         if (isLandscapeSplitSuppressed()) return 0
         return layoutState.value.collapsed.heightDp + SATELLITE_GAP_DP
+    }
+
+    /**
+     * The split pill's own layout when the camera is in its way, or null when the usual rules apply.
+     * Same inputs as [DynamicIsland] gives [splitPill], so the window and touch area match the drawing.
+     */
+    private fun splitPillNow(): SplitPill? {
+        if (satelliteSplitDp() == 0 || isStuckToCamera()) return null
+        val event = currentEvent.value
+        if (event == null && !restingPillShown()) return null
+        return splitPill(
+            collapsed = layoutState.value.collapsed,
+            displayWidthDp = displayWidthExactDp.value,
+            cameraLeftEdgeDp = cameraLeftEdgeDp.value,
+            cameraRightEdgeDp = cameraRightEdgeDp.value,
+            bubbleOnRight = behaviourState.value.satellitePosition == SatellitePosition.RIGHT,
+            event = event,
+            statusDotShown = event != null && statusDotShownOnPill(event),
+            dotsEnabled = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value,
+            usage = PermissionUsageMonitor.usage.value,
+            vertical = permissionDotVerticalState.value,
+            emptyInfo = emptyInfoState.value,
+            sweData = SweData(
+                CutoutNotificationListenerService.unreadCounts.value,
+                BatteryBus.status.value,
+                WifiBus.status.value,
+                CellBus.status.value,
+            ),
+            hasEmptyIcon = behaviourState.value.showsWhenEmptyShowIcon &&
+                behaviourState.value.showsWhenEmptyIcon != null,
+            density = density,
+        )
     }
 
     /** Which way the pill's centre steps to make room: away from the side the bubble takes. */

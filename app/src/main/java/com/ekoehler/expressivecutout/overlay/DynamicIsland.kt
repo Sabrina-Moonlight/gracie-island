@@ -1028,6 +1028,29 @@ fun DynamicIsland(
         else -> -satelliteSplitDp / 2f
     }
 
+    // With a bubble up and the camera in the way, the pill lays itself out to one side of it instead:
+    // see [splitPill]. The controller computes the same thing for the window and the touch area.
+    val split = if (satelliteSharing && !isStickToCamera) {
+        splitPill(
+            collapsed = collapsed,
+            displayWidthDp = displayWidthExactDp,
+            cameraLeftEdgeDp = cameraLeftEdgeDp,
+            cameraRightEdgeDp = cameraRightEdgeDp,
+            bubbleOnRight = satellitePosition == SatellitePosition.RIGHT,
+            event = if (emptyPill) null else event ?: shownEvent,
+            statusDotShown = statusDotOnPill,
+            dotsEnabled = permissionDotsEnabled,
+            usage = permissionUsage,
+            vertical = permissionDotsVertical,
+            emptyInfo = emptyInfo,
+            sweData = emptySweData,
+            hasEmptyIcon = emptyIcon != null,
+            density = density,
+        )
+    } else {
+        null
+    }
+
     // Where the pill's leading edge sits from the screen's centre before any growth decides how far
     // the status dot is from the camera. A bubble beside the pill takes width from one side and
     // steps the centre away from it, which is what [satelliteShiftDp] and [satelliteSplitDp] carry.
@@ -1055,7 +1078,7 @@ fun DynamicIsland(
     // The dots go on the side the user chose, unless that side has less room than the other: then
     // they use the free black space on the other side instead of growing the pill. Only when
     // neither side has room does the pill grow (on both sides, see below).
-    val permissionDotsOnLeft = if (emptyDotRoomDp > 0f) {
+    val permissionDotsOnLeft = split?.dotsOnLeft ?: if (emptyDotRoomDp > 0f) {
         // Widgets on the resting pill already made room on the configured side.
         dotsSide == PermissionDotPosition.LEFT
     } else permissionDotsOnLeftSide(
@@ -1083,7 +1106,7 @@ fun DynamicIsland(
 
     // Room for dots beside that content: the pill grows to the right by this much and the content is
     // inset by the same amount, so the content doesn't move and the dots sit in the new space.
-    val collapsedTrailingInsetDp = if (showPermissionDots && !isStickToCamera && !permissionDotsOnLeft &&
+    val collapsedTrailingInsetDp = split?.trailingInsetDp ?: if (showPermissionDots && !isStickToCamera && !permissionDotsOnLeft &&
         (hasTrailingContent || (!emptyPill && cameraRightEdgeDp != null))
     ) {
         permissionDotTrailingInsetDp(permissionUsage, collapsed.heightDp, permissionDotsVertical)
@@ -1092,7 +1115,7 @@ fun DynamicIsland(
     }
 
     // The dots' room is only added to the pill when its own width has no spare space for it.
-    val collapsedTrailingGrowthDp = if (collapsedTrailingInsetDp > 0) {
+    val collapsedTrailingGrowthDp = if (split == null && collapsedTrailingInsetDp > 0) {
         permissionDotTrailingGrowthDp(
             collapsedTrailingInsetDp,
             permissionDotSpareRoomDp(
@@ -1110,7 +1133,7 @@ fun DynamicIsland(
     // its trailing edge when the dot would not otherwise fit there, the way it grows to seat the
     // permission dots.
     val pillRightEdgeDp = pillRightBaseDp
-    val statusDotGrowthDp = if (statusDotOnPill) {
+    val statusDotGrowthDp = if (split == null && statusDotOnPill) {
         if (dotOnLeft) {
             statusDotLeadingGrowthDp(pillLeftEdgeDp, cameraLeftEdgeDp, collapsed.heightDp, collapsedLeadingInsetDp)
         } else {
@@ -1130,7 +1153,7 @@ fun DynamicIsland(
     }
     // Nothing may sit under the camera. The pill first uses the room it already has; if something
     // still doesn't fit, it widens by the same amount on both sides so it stays centred.
-    val textGrowthDp = if (!emptyPill && !isStickToCamera && !isTiny && !isCall && !isExpanded) {
+    val textGrowthDp = if (split == null && !emptyPill && !isStickToCamera && !isTiny && !isCall && !isExpanded) {
         val contentDp = (event ?: shownEvent)?.collapsedTrailingContentWidthDp(collapsed.heightDp, false) ?: 0f
         val contentGrowthDp = cameraSideGrowthDp(
             pillLeftBaseDp,
@@ -1165,7 +1188,7 @@ fun DynamicIsland(
         collapsedLeadingInsetDp,
     )
     val targetWidth = if (isStickToCamera) collapsed.heightDp.dp
-        else (displayWidthExactDp * dims.widthPercent / 100f).dp + (collapsedTrailingGrowthDp * 2).dp +
+        else split?.edges?.widthDp?.dp ?: (displayWidthExactDp * dims.widthPercent / 100f).dp + (collapsedTrailingGrowthDp * 2).dp +
             (statusDotGrowthDp * 2).dp + (textGrowthDp * 2).dp - satelliteSplitDp.dp
     val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f).dp - satelliteSplitDp.dp
         else (dims.heightDp + heightBonus).dp
@@ -1231,7 +1254,7 @@ fun DynamicIsland(
     // the tile's icon sits — stays put.
     val offsetX by animateDpAsState(
         if (isStickToCamera) 0.dp
-        else dims.offsetXDp.dp + satelliteShiftDp.dp,
+        else split?.edges?.centerDp?.dp ?: (dims.offsetXDp.dp + satelliteShiftDp.dp),
         spec, label = "islandOffsetX"
     )
     // Stuck to the camera "left" of the pill is above it, so the step aside happens downwards.
@@ -1610,12 +1633,13 @@ fun DynamicIsland(
                                 )
                             } else if (!isStickToCamera && emptyHasItems) {
                                 EmptyPillInfoContent(
-                                    emptyInfo,
+                                    split?.emptyInfo ?: emptyInfo,
                                     collapsed.heightDp,
                                     emptySweData,
-                                    emptyDotsLeftDp,
-                                    emptyDotsRightDp,
-                                    sideRoomDp = emptyInfoSideRoomDp(displayWidthDp, cameraRightEdgeDp),
+                                    split?.emptyDotsLeftDp ?: emptyDotsLeftDp,
+                                    split?.emptyDotsRightDp ?: emptyDotsRightDp,
+                                    // A split pill keeps flexible widgets at their own width.
+                                    sideRoomDp = if (split != null) 0f else emptyInfoSideRoomDp(displayWidthDp, cameraRightEdgeDp),
                                 )
                             } else if (emptyIcon != null) {
                                 EmptyPillContent(
@@ -1623,6 +1647,7 @@ fun DynamicIsland(
                                     containerColor = emptyIconColor,
                                     heightDp = collapsed.heightDp,
                                     isStickToCamera = isStickToCamera,
+                                    startDp = split?.badgeStartDp,
                                 )
                             }
                         } else {
@@ -1696,7 +1721,10 @@ fun DynamicIsland(
                                         isStickToCamera = isStickToCamera,
                                         trailingInsetDp = collapsedTrailingInsetDp,
                                         stickButtonTopInsetDp = stickDotsRoomDp.value.toInt(),
-                                        statusDotStartDp = if (dotOnLeft) dotLeadingStartDp else dotTrailingStartDp,
+                                        statusDotStartDp = split?.statusDotStartDp
+                                            ?: if (dotOnLeft) dotLeadingStartDp else dotTrailingStartDp,
+                                        badgeStartDp = split?.badgeStartDp,
+                                        trailingStartDp = split?.trailingStartDp,
                                         iconPop = iconPop,
                                         statusDotEnabled = statusDotEnabled,
                                         hotspot = hotspot,
@@ -1735,7 +1763,7 @@ fun DynamicIsland(
                                     )
                                     .padding(
                                         start = if (permissionDotsOnLeft) {
-                                            permissionDotStartInsetDp(collapsed.heightDp).dp
+                                            (split?.dotsStartDp ?: permissionDotStartInsetDp(collapsed.heightDp)).dp
                                         } else {
                                             0.dp
                                         },
@@ -2826,6 +2854,8 @@ private fun CollapsedContent(
     trailingInsetDp: Int = 0,
     stickButtonTopInsetDp: Int = 0,
     statusDotStartDp: Float? = null,
+    badgeStartDp: Float? = null,
+    trailingStartDp: Float? = null,
     iconPop: Animatable<Float, AnimationVector1D>? = null,
     statusDotEnabled: Boolean = true,
     hotspot: HotspotState = HotspotState(),
@@ -2837,13 +2867,22 @@ private fun CollapsedContent(
         ?.rightButtonAction
 
     Box(modifier = Modifier.fillMaxSize()) {
+        // Trailing content sits on the trailing edge, or at [trailingStartDp] when a split pill has
+        // to keep it on the leading side of the camera.
+        fun trailing(endFraction: Float = COLLAPSED_TRAILING_INSET_FRACTION): Modifier =
+            if (trailingStartDp != null) {
+                Modifier.align(Alignment.CenterStart).padding(start = trailingStartDp.dp)
+            } else {
+                Modifier.align(Alignment.CenterEnd)
+                    .padding(end = (heightDp * endFraction).dp + trailingInsetDp.dp)
+            }
         // Scaled after the padding so the pop grows the badge about its own centre instead of
         // dragging it in from the pill's edge, and read inside the layer block so each frame redraws
         // without recomposing the pill.
         val placement = Modifier
             .align(if (isStickToCamera) Alignment.BottomCenter else Alignment.CenterStart)
             .padding(
-                start = if (isStickToCamera) 0.dp else (heightDp * 0.16f).dp,
+                start = if (isStickToCamera) 0.dp else (badgeStartDp ?: (heightDp * 0.16f)).dp,
                 bottom = if (isStickToCamera) (heightDp * 0.14f).dp else 0.dp,
             )
             .then(
@@ -2873,11 +2912,7 @@ private fun CollapsedContent(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Clip,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(
-                            end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp,
-                        ),
+                    modifier = trailing(),
                 )
             }
         }
@@ -2895,9 +2930,7 @@ private fun CollapsedContent(
                     barColor.luminance() > 0.5f -> Color.Black
                     else -> Color.White
                 },
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
+                modifier = trailing(),
             )
         }
         rightButton?.let { action ->
@@ -2910,9 +2943,7 @@ private fun CollapsedContent(
                         .align(Alignment.TopCenter)
                         .padding(top = (heightDp * 0.14f).dp + stickButtonTopInsetDp.dp)
                 } else {
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = (heightDp * 0.16f).dp + trailingInsetDp.dp)
+                    trailing(0.16f)
                 },
             )
         }
@@ -2934,9 +2965,7 @@ private fun CollapsedContent(
                             .align(Alignment.TopCenter)
                             .padding(top = (heightDp * 0.14f).dp + stickButtonTopInsetDp.dp)
                     } else {
-                        Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp)
+                        trailing()
                     },
                 )
             }
@@ -2946,11 +2975,7 @@ private fun CollapsedContent(
             val badge = event.hotspot?.badge
             val count = hotspot.count
             if (badge != null && count != null) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = (heightDp * COLLAPSED_TRAILING_INSET_FRACTION).dp + trailingInsetDp.dp),
-                ) {
+                Box(modifier = trailing()) {
                     badge.DrawCount(count, heightDp, showZero = true)
                 }
             }
@@ -3207,6 +3232,7 @@ private fun EmptyPillContent(
     containerColor: CutoutColor?,
     heightDp: Int,
     isStickToCamera: Boolean = false,
+    startDp: Float? = null,
 ) {
     val badgeSize = badgeSizeFor(heightDp)
     val iconSize = badgeIconSizeFor(heightDp)
@@ -3225,7 +3251,7 @@ private fun EmptyPillContent(
         val placement = Modifier
             .align(if (isStickToCamera) Alignment.BottomCenter else Alignment.CenterStart)
             .padding(
-                start = if (isStickToCamera) 0.dp else (heightDp * 0.16f).dp,
+                start = if (isStickToCamera) 0.dp else (startDp ?: (heightDp * 0.16f)).dp,
                 bottom = if (isStickToCamera) (heightDp * 0.14f).dp else 0.dp,
             )
         Box(
