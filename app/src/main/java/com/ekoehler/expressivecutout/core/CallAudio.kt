@@ -4,9 +4,14 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.content.getSystemService
+import com.ekoehler.expressivecutout.R
+import com.ekoehler.expressivecutout.system.LocalizedStrings
 import com.ekoehler.expressivecutout.system.ShizukuState
 import com.ekoehler.expressivecutout.system.ShizukuStatus
 import kotlinx.coroutines.CoroutineScope
@@ -173,8 +178,21 @@ object CallAudioBus {
             synchronized(deafenLock) {
                 // Decided from what was really applied, never from the flow the button reads.
                 val silence = silencedApp == null && !streamMutedByUs
-                _deafened.value = if (silence) silenceCall() else restoreCall()
+                // Shown at once, then corrected with what the system really did.
+                _deafened.value = silence
+                val silent = if (silence) silenceCall() else restoreCall()
+                _deafened.value = silent
+                if (silent != silence) reportFailure()
             }
+        }
+    }
+
+    /** Tells the user why the button went back, instead of leaving the tap looking ignored. */
+    private fun reportFailure() {
+        val app = appContext ?: return
+        Handler(Looper.getMainLooper()).post {
+            val message = LocalizedStrings(app).get(R.string.phone_deafen_failed)
+            Toast.makeText(app, message, Toast.LENGTH_LONG).show()
         }
     }
 

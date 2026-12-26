@@ -249,6 +249,7 @@
     <string name="phone_mute">Silenciar</string>
     <string name="phone_deafen">Ensordecer</string>
     <string name="phone_undeafen">Volver a oír</string>
+    <string name="phone_deafen_failed">No se pudo silenciar o activar el audio de la llamada. Revisa que Shizuku esté activo y con permiso.</string>
     <string name="phone_speaker">Altavoz</string>
     <string name="phone_open">Abrir</string>
     <string name="phone_tile_note">La foto, el nombre y los botones vienen de la notificación de llamada en curso de tu app de teléfono, así que los botones que aparecen dependen de ella.</string>

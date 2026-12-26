@@ -609,7 +609,12 @@ fun DynamicIsland(
     val shownEvent = lastEvent
     val emptyPill = event == null && showsWhenEmpty
 
-    val initialExpandedState = if (forcedExpanded == false) false else (shownEvent?.initiallyExpanded ?: false)
+    // Stuck to the camera nothing opens by itself, only on a tap.
+    val initialExpandedState = if (forcedExpanded == false || isStickToCamera) {
+        false
+    } else {
+        shownEvent?.initiallyExpanded ?: false
+    }
     // [openRequest] changes on each tap on the bubble, so an event last seen collapsed can open again.
     val tapExpandedState = remember(shownEvent?.id, forcedExpanded, openRequest) { mutableStateOf(initialExpandedState) }
     var tapExpanded by tapExpandedState
@@ -1012,8 +1017,8 @@ fun DynamicIsland(
     // pill gives up the bubble's diameter plus the gap, and the two together still span exactly the
     // width the user chose. Both the width and the offset below animate, so the pill visibly makes
     // room rather than jumping.
-    val satelliteSharing = satellite != null && !isExpanded && (!isCall || emptyPill) && !isStickToCamera &&
-        !isTiny
+    // Stuck to the camera the pair shares the pill's length down the screen's side instead.
+    val satelliteSharing = satellite != null && !isExpanded && (!isCall || emptyPill) && !isTiny
     val satelliteSplitDp = if (satelliteSharing) collapsed.heightDp + SATELLITE_GAP_DP else 0
     // The pair stays centred on the span the pill had to itself, so the pill's own centre steps away
     // from the side the bubble takes by half of what it gave up.
@@ -1162,7 +1167,7 @@ fun DynamicIsland(
     val targetWidth = if (isStickToCamera) collapsed.heightDp.dp
         else (displayWidthExactDp * dims.widthPercent / 100f).dp + (collapsedTrailingGrowthDp * 2).dp +
             (statusDotGrowthDp * 2).dp + (textGrowthDp * 2).dp - satelliteSplitDp.dp
-    val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f).dp
+    val targetHeight = if (isStickToCamera) (displayWidthDp * dims.widthPercent / 100f).dp - satelliteSplitDp.dp
         else (dims.heightDp + heightBonus).dp
     val width by animateDpAsState(targetWidth, spec, label = "islandWidth")
     // The status dot sits at the pill's trailing end, the mirror of the badge on the leading end, and
@@ -1229,7 +1234,10 @@ fun DynamicIsland(
         else dims.offsetXDp.dp + satelliteShiftDp.dp,
         spec, label = "islandOffsetX"
     )
-    val offsetY by animateDpAsState(if (isStickToCamera) 0.dp else dims.offsetYDp.dp, spec, label = "islandOffsetY")
+    // Stuck to the camera "left" of the pill is above it, so the step aside happens downwards.
+    val offsetY by animateDpAsState(
+        if (isStickToCamera) satelliteShiftDp.dp else dims.offsetYDp.dp, spec, label = "islandOffsetY",
+    )
     // In window mode the sliding island rounds itself; the window it slides in keeps the corners the
     // cutout was given in Size & position.
     fun innerCorner(override: Int?, own: Int) =
@@ -1345,8 +1353,8 @@ fun DynamicIsland(
     val revealWindowBottomRight = lerpDp(dotCorner, windowBottomRight, reveal.value)
 
     // The bubble is hidden whenever the expanded card is up (it would claim the same room), during a
-    // call (the call cutout fills its own trailing edge) and when stuck to the camera. Kept in a
-    // remembered slot like the pill's own event so it can animate out after being cleared.
+    // call (the call cutout fills its own trailing edge). Kept in a remembered slot like the pill’s
+    // own event so it can animate out after being cleared.
     var lastSatellite by remember { mutableStateOf<IslandEvent?>(null) }
     if (satellite != null) lastSatellite = satellite
     val satelliteShown = satelliteSharing && present
@@ -1431,7 +1439,7 @@ fun DynamicIsland(
             modifier = Modifier
                 .align(if (isStickToCamera) stickAlignment else Alignment.TopCenter)
                 .padding(start = stickPaddingStart, end = stickPaddingEnd)
-                .offset(x = if (isStickToCamera) 0.dp else offsetX, y = if (isStickToCamera) 0.dp else offsetY)
+                .offset(x = if (isStickToCamera) 0.dp else offsetX, y = offsetY)
                 .then(
                     if (windowed) {
                         Modifier
@@ -1524,7 +1532,8 @@ fun DynamicIsland(
                         )
                         .islandSwipeToDismiss(
                             event = shownEvent,
-                            forcedExpanded = forcedExpanded,
+                            // The stuck pill has no sideways swipes, player or not.
+                            forcedExpanded = if (isStickToCamera) false else forcedExpanded,
                             leftAction = if (isExpanded) expandedSwipeLeft else normalSwipeLeft,
                             rightAction = if (isExpanded) expandedSwipeRight else normalSwipeRight,
                             replying = replying,
@@ -1538,7 +1547,8 @@ fun DynamicIsland(
                                 0
                             },
                             onToCamera = onSwipeToCamera,
-                            musicPill = shownEvent?.media != null && !isExpanded && forcedExpanded == null,
+                            musicPill = shownEvent?.media != null && !isExpanded && forcedExpanded == null &&
+                                !isStickToCamera,
                             onSkipped = {
                                 if (vibrateOnTap) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                             },
@@ -1747,13 +1757,17 @@ fun DynamicIsland(
         // or leaves. The bubble tracks the pill's animated width instead, staying glued to its edge.
         lastSatellite?.takeIf { satelliteReveal.value > 0.01f }?.let { bubble ->
             val diameterDp = collapsed.heightDp
-            val step = revealWidth / 2 + SATELLITE_GAP_DP.dp + (diameterDp / 2).dp
-            val satelliteOffsetX =
-                if (satellitePosition == SatellitePosition.LEFT) offsetX - step else offsetX + step
+            val pillLength = if (isStickToCamera) revealHeight else revealWidth
+            val step = pillLength / 2 + SATELLITE_GAP_DP.dp + (diameterDp / 2).dp
+            val towardsBubble = if (satellitePosition == SatellitePosition.LEFT) -step else step
             Box(
                 modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .offset(x = satelliteOffsetX, y = offsetY),
+                    .align(if (isStickToCamera) stickAlignment else Alignment.TopCenter)
+                    .padding(start = stickPaddingStart, end = stickPaddingEnd)
+                    .offset(
+                        x = if (isStickToCamera) 0.dp else offsetX + towardsBubble,
+                        y = if (isStickToCamera) offsetY + towardsBubble else offsetY,
+                    ),
             ) {
                 SatelliteBubble(
                     event = bubble,

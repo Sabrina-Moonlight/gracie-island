@@ -340,7 +340,14 @@ class IslandOverlayController(private val context: Context) {
     private var timerSettings: TimerTileSettings = TimerTileSettings()
     private var previewPinned = false
     private var previewExpanded = false
-    private var expanded = false
+    private val expandedState = MutableStateFlow(false)
+
+    /** Whether the island is open. Observed by the overlay, see [isStuckToCamera]. */
+    private var expanded: Boolean
+        get() = expandedState.value
+        set(value) {
+            expandedState.value = value
+        }
     /**
      * True while a media session is actively playing; keeps the music cutout pinned up (no
      * auto-dismiss) for as long as playback lasts.
@@ -651,6 +658,25 @@ class IslandOverlayController(private val context: Context) {
         syncMusicDock()
     }
 
+    /**
+     * Whether the island is drawn stuck to the camera. The one exception in that mode is the open
+     * music player, which is placed and sized as in Center until it closes.
+     */
+    private fun isStuckToCamera(open: Boolean = expanded): Boolean =
+        orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
+            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA &&
+            !(open && currentEvent.value?.media != null)
+
+    /** Whether the shown event may not open in the current landscape mode. */
+    private fun isNoExpandLandscape(): Boolean {
+        if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) return false
+        return when (behaviourState.value.horizontalCutoutMode) {
+            HorizontalCutoutMode.NORMAL_ONLY -> true
+            HorizontalCutoutMode.STICK_TO_CAMERA -> currentEvent.value?.media == null
+            else -> false
+        }
+    }
+
     /** The current window width in px, following the device's live orientation. */
     private fun computeDisplayWidthPx(): Int {
         val (width, height) = currentScreenSizePx()
@@ -677,9 +703,6 @@ class IslandOverlayController(private val context: Context) {
     fun onOrientationChanged(orientation: Int) {
         val rotation = currentDisplayRotation()
         if (orientation == currentOrientation && rotation == currentRotation) return
-        // The split is portrait-only, so a bubble must not survive the rotation: landscape gives it no
-        // reserved width and no touchable region, which would leave it drawn but dead.
-        if (orientation == Configuration.ORIENTATION_LANDSCAPE) clearSatellite()
         val view = composeView
         // With nothing on screen there is nothing to cross-fade — apply the new geometry at once.
         if (view == null || overlayHidden) {
@@ -791,9 +814,10 @@ class IslandOverlayController(private val context: Context) {
         rotationState.value = rotation
         refreshGeometry()
         applyLockVisibility()
-        // Landscape has no bubble, so playing music goes back to the pill; portrait docks it again.
-        if (!overlayHidden && behaviourState.value.splitIslandEnabled && isLandscapeSplitSuppressed()) {
-            restoreMusicToPill()
+        // A landscape mode without a bubble gives playing music back to the pill.
+        if (isLandscapeSplitSuppressed()) {
+            clearSatellite()
+            if (!overlayHidden && behaviourState.value.splitIslandEnabled) restoreMusicToPill()
         }
         syncMusicDock()
         // Right after a rotation Android can still hand out the previous display's cutout and size, which
@@ -856,9 +880,12 @@ class IslandOverlayController(private val context: Context) {
                 val permissionDotVertical by permissionDotVerticalState.collectAsStateWithLifecycle()
                 // The dot settings screen shows every enabled dot here, switch on or not.
                 val permissionDotPreview by PermissionDotPreviewBus.active.collectAsStateWithLifecycle()
+                val isStickMode = orientation == Configuration.ORIENTATION_LANDSCAPE &&
+                    behaviour.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+                // Stuck to the camera only the music player opens.
                 val isNoExpandLandscape = orientation == Configuration.ORIENTATION_LANDSCAPE &&
                     (behaviour.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY ||
-                     behaviour.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA)
+                     (isStickMode && event?.media == null))
                 // "Forced collapsed" only belongs to the modes that never expand (and to the settings
                 // preview). Left over from one of them — an event that arrived while stuck to the
                 // camera, say — it would make a tap in Center open the app instead of the player.
@@ -868,8 +895,8 @@ class IslandOverlayController(private val context: Context) {
                     forced == false && !previewPinnedNow -> null
                     else -> forced
                 }
-                val isStickToCamera = orientation == Configuration.ORIENTATION_LANDSCAPE &&
-                    behaviour.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+                val open by expandedState.collectAsStateWithLifecycle()
+                val isStickToCamera = isStickMode && !(open && event?.media != null)
                 val cameraOnRight by cameraOnRightState.collectAsStateWithLifecycle()
                 // Stuck to the camera, the pill must sit on the same edge the window is anchored to
                 // (the real camera side), not the edge the rotation value suggests.
@@ -1004,6 +1031,8 @@ class IslandOverlayController(private val context: Context) {
         behaviourPreferences.settings.collect {
             val previousMode = behaviourState.value.horizontalCutoutMode
             behaviourState.value = it
+            // Music is handled by the dock; anything else parked has nowhere to go without a bubble.
+            if (isLandscapeSplitSuppressed() && satelliteEvent.value?.media == null) clearSatellite()
             syncMusicDock()
             if (it.horizontalCutoutMode != previousMode && !previewPinned) {
                 // The new mode decides whether the island may expand, so drop whatever the old one left.
@@ -1850,9 +1879,7 @@ class IslandOverlayController(private val context: Context) {
     private fun satelliteTouchRect(viewWidth: Int, viewHeight: Int): Rect? {
         if (satelliteEvent.value == null) return null
         if (expanded) return null
-        val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
-            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
-        if (isStickToCamera) return null
+        if (isStuckToCamera()) return stuckSatelliteTouchRect(viewWidth, viewHeight)
         val collapsed = layoutState.value.collapsed
         val dims = effectiveDims(layoutState.value, expanded = false)
         val diameterPx = (collapsed.heightDp * density).toInt()
@@ -1882,13 +1909,41 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /**
+     * The bubble's rectangle when the island is stuck to the camera: the pair runs down the screen's
+     * side, so the bubble sits above the pill (the "left" setting) or below it.
+     */
+    private fun stuckSatelliteTouchRect(viewWidth: Int, viewHeight: Int): Rect {
+        val collapsed = layoutState.value.collapsed
+        val splitPx = (satelliteSplitDp() * density).toInt()
+        val diameterPx = (collapsed.heightDp * density).toInt()
+        val gapPx = (SATELLITE_GAP_DP * density).toInt()
+        val lengthPx = (displayWidthDp.value * (collapsed.widthPercent / 100f) * density).toInt() - splitPx
+        val margin = (STICK_TOUCH_MARGIN_DP * density).toInt()
+        val edgePx = (collapsed.offsetYDp * density).toInt()
+        val cameraOnRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+        val left = if (cameraOnRight) viewWidth - edgePx - diameterPx else edgePx
+        val pillCenterY = viewHeight / 2 + satelliteShiftPx(splitPx)
+        val step = lengthPx / 2 + gapPx + diameterPx / 2
+        val centerY = if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) {
+            pillCenterY - step
+        } else {
+            pillCenterY + step
+        }
+        return Rect(
+            (left - margin).coerceAtLeast(0),
+            (centerY - diameterPx / 2 - margin).coerceAtLeast(0),
+            (left + diameterPx + margin).coerceAtMost(viewWidth),
+            (centerY + diameterPx / 2 + margin).coerceAtMost(viewHeight),
+        )
+    }
+
+    /**
      * The pill's rectangle in the (full-width) window's own coordinates: centred, shifted by the
      * state's offset, tall enough to include the expanded action chips, and grown by a small margin
      * so the rounded edges, drop shadow and tap "boop" scale all stay comfortably tappable.
      */
     private fun pillTouchRect(viewWidth: Int, viewHeight: Int): Rect {
-        val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
-            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+        val isStickToCamera = isStuckToCamera()
         if (isStickToCamera) {
             // Only the strip the island is drawn on takes touches. The window around it is a little
             // bigger (room for the shadow and the press scale), and that spare room must fall
@@ -1896,14 +1951,15 @@ class IslandOverlayController(private val context: Context) {
             val dims = effectiveDims(layoutState.value, expanded = false)
             val margin = (STICK_TOUCH_MARGIN_DP * density).toInt()
             val widthPx = (dims.heightDp * density).toInt()
+            val splitPx = (satelliteSplitDp() * density).toInt()
             val lengthPx = ((displayWidthDp.value * (dims.widthPercent / 100f) + dims.notchOverhangDp * 2) *
-                density).toInt()
+                density).toInt() - splitPx
             val edgePx = (dims.offsetYDp * density).toInt()
             // The strip sits against the edge the camera is on: the left one unless the display is
             // turned the other way, mirroring how [DynamicIsland] aligns it.
             val cameraOnRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
             val left = if (cameraOnRight) viewWidth - edgePx - widthPx else edgePx
-            val top = (viewHeight - lengthPx) / 2
+            val top = (viewHeight - lengthPx) / 2 + satelliteShiftPx(splitPx)
             return Rect(
                 (left - margin).coerceAtLeast(0),
                 (top - margin).coerceAtLeast(0),
@@ -1957,8 +2013,7 @@ class IslandOverlayController(private val context: Context) {
      * down stretch when expanded.
      */
     private fun windowHeightPx(layout: IslandLayout, expanded: Boolean): Int {
-        val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
-            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+        val isStickToCamera = isStuckToCamera(expanded)
         val dims = effectiveDims(layout, expanded)
         if (isStickToCamera) {
             val islandLengthDp = displayWidthDp.value * (dims.widthPercent / 100f) +
@@ -1971,8 +2026,12 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /** Wide enough for whichever state is widest — used for the initial, safe window size. */
-    private fun windowWidthPx(layout: IslandLayout): Int =
-        maxOf(windowWidthPx(layout, expanded = false), windowWidthPx(layout, expanded = true))
+    private fun windowWidthPx(layout: IslandLayout): Int {
+        val collapsedWidth = windowWidthPx(layout, expanded = false)
+        // Stuck to the camera the window stays a narrow band until the player actually opens.
+        if (isStuckToCamera()) return collapsedWidth
+        return maxOf(collapsedWidth, windowWidthPx(layout, expanded = true))
+    }
 
     /**
      * Width needed to contain just one state's pill, centred, with room for its horizontal offset and a
@@ -1981,8 +2040,7 @@ class IslandOverlayController(private val context: Context) {
      * whole screen) is what lets the notification shade be pulled from beside the pill in landscape.
      */
     private fun windowWidthPx(layout: IslandLayout, expanded: Boolean): Int {
-        val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
-            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+        val isStickToCamera = isStuckToCamera(expanded)
         val dims = effectiveDims(layout, expanded)
         if (isStickToCamera) {
             val totalDp = dims.offsetYDp + dims.heightDp + TOUCH_MARGIN_DP * 2
@@ -2266,9 +2324,12 @@ class IslandOverlayController(private val context: Context) {
     private fun satelliteShiftPx(splitPx: Int): Int =
         if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) splitPx / 2 else -splitPx / 2
 
-    /** The split is portrait-only for now: landscape has its own camera-anchored geometry. */
-    private fun isLandscapeSplitSuppressed(): Boolean =
-        orientationState.value == Configuration.ORIENTATION_LANDSCAPE
+    /** In landscape only the Center and Stick to camera modes draw the bubble. */
+    private fun isLandscapeSplitSuppressed(): Boolean {
+        if (orientationState.value != Configuration.ORIENTATION_LANDSCAPE) return false
+        val mode = behaviourState.value.horizontalCutoutMode
+        return mode != HorizontalCutoutMode.CENTER && mode != HorizontalCutoutMode.STICK_TO_CAMERA
+    }
 
     /**
      * Whether the pill is wide enough to give a bubble's worth of width away and still be a pill.
@@ -2516,7 +2577,8 @@ class IslandOverlayController(private val context: Context) {
         val bubble = satelliteEvent.value ?: return
         // An app the user set to "Normal only" has no expanded state to open, so a tap opens the app
         // instead, exactly as it would on the pill, and the island is left alone.
-        if (bubble.normalOnly) {
+        // Stuck to the camera only the player opens, so anything else opens its app too.
+        if (bubble.normalOnly || (bubble.media == null && isStuckToCamera(open = false))) {
             bubble.contentIntent?.let { sendPendingIntent(it) }
             return
         }
@@ -3108,16 +3170,14 @@ class IslandOverlayController(private val context: Context) {
         forcedExpanded.value = if (mode == HorizontalCutoutMode.STICK_TO_CAMERA) false else null
         expanded = false
         syncWindowSize()
+        syncMusicDock()
         composeView?.post { rotationSnapState.value = false }
         scope.launch { behaviourPreferences.setHorizontalCutoutMode(mode) }
     }
 
     /** Pause auto-dismiss while expanded; on collapse either hide or return to the normal cutout. */
     private fun onExpandedChanged(isExpanded: Boolean) {
-        val isNoExpandLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
-            (behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY ||
-             behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA)
-        val targetExpanded = if (isNoExpandLandscape) false else isExpanded
+        val targetExpanded = if (isNoExpandLandscape()) false else isExpanded
         // The resting empty pill's "center" has no event to dismiss — just keep the window and
         // touchable region sized to whatever it's showing (collapsed pill vs. expanded grid).
         if (currentEvent.value == null) {
@@ -3571,9 +3631,10 @@ class IslandOverlayController(private val context: Context) {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) {
             return Gravity.TOP or Gravity.CENTER_HORIZONTAL
         }
-        return when (behaviourState.value.horizontalCutoutMode) {
-            HorizontalCutoutMode.STICK_TO_CAMERA -> getLandscapeCameraGravity()
-            else -> Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        return if (isStuckToCamera()) {
+            getLandscapeCameraGravity()
+        } else {
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL
         }
     }
 
@@ -3667,7 +3728,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun computeWindowOffsetY(): Int {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) return 0
-        if (behaviourState.value.horizontalCutoutMode != HorizontalCutoutMode.STICK_TO_CAMERA) return 0
+        if (!isStuckToCamera()) return 0
         val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return 0
         val (_, heightPx) = currentScreenSizePx()
         return (bounds.centerY() - heightPx / 2f).roundToInt()

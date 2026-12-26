@@ -14,7 +14,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -44,14 +46,20 @@ private const val VERTICAL_DOT_GAP_FRACTION = 0.06f
 
 /**
  * The microphone's slot holds the deafen dot, drawn the same size as the other dots but sitting in a
- * larger invisible tap area, because a dot alone is too small to hit. Stacked, the area has to share
- * the pill's height with the other two dots, so it shrinks to what still fits.
+ * wider slot. Stacked, the slot has to share the pill's height with the other two dots, so it shrinks
+ * to what still fits. What can be tapped is larger than the slot (see [DeafenButton]).
  */
 private const val DEAFEN_SIZE_FRACTION = 0.50f
 private const val VERTICAL_DEAFEN_SIZE_FRACTION = 0.30f
 
 /** Extra room on the deafen button's camera side, so it sits clear of the hole and is easier to hit. */
 private const val DEAFEN_CAMERA_SPACE_DP = 12f
+
+/**
+ * Stuck to the camera, how far down the pill the deafen button takes taps, as a fraction of its
+ * height: from the pill's end to just above the music button.
+ */
+private const val STUCK_DEAFEN_TOUCH_FRACTION = 0.95f
 
 /** The deafen dot's two colours: green while the call is audible, red while it is deafened. */
 private val DEAFEN_OFF_COLOR = Color(0xFF19C337)
@@ -259,6 +267,9 @@ private fun PermissionDot(visible: Boolean, color: Color, heightDp: Int, vertica
  * exactly while the microphone is — in practice while a call is on — whichever tile the pill is
  * wearing, so it needs no phone tile. Appears and leaves the way a dot does, so its neighbours slide
  * instead of jumping.
+ *
+ * The tap area is as tall as the pill and reaches its end, well past the slot the button takes in the
+ * layout, so the dots and the pill keep their geometry.
  */
 @Composable
 private fun DeafenButton(
@@ -277,6 +288,24 @@ private fun DeafenButton(
     // Stuck to the camera (stacked at full size) the pill runs down the screen's side: no extra room.
     val cameraSpace = if (vertical && fullSize) 0f else DEAFEN_CAMERA_SPACE_DP
     val description = stringResource(if (deafened) R.string.phone_undeafen else R.string.phone_deafen)
+    val stuck = vertical && fullSize
+    val slotWidth = (heightDp * areaFraction + cameraSpace).dp
+    val slotHeight = (heightDp * areaFraction).dp
+    val gapDp = heightDp * gapFraction / 2f
+    val endInset = permissionDotEndInsetDp(heightDp)
+    // Along the pill the tap area runs on to the pill's end; stacked, it is centred on the slot.
+    val touchWidth = when {
+        stuck -> heightDp.dp
+        else -> slotWidth + (endInset + gapDp * 2f).dp
+    }
+    val touchHeight = if (stuck) (heightDp * STUCK_DEAFEN_TOUCH_FRACTION).dp else heightDp.dp
+    val touchOffsetX = if (stuck) 0.dp else (endInset / 2f).dp
+    // Stuck to the camera the slot sits near the pill's end, so the area is pulled up to start there.
+    val touchOffsetY = if (stuck) {
+        (heightDp * STUCK_DEAFEN_TOUCH_FRACTION / 2f - endInset - gapDp - heightDp * areaFraction / 2f).dp
+    } else {
+        0.dp
+    }
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + scaleIn(initialScale = 0.4f) +
@@ -284,17 +313,14 @@ private fun DeafenButton(
         exit = fadeOut() + scaleOut(targetScale = 0.4f) +
             if (vertical) shrinkVertically(clip = false) else shrinkHorizontally(clip = false),
     ) {
-        val gap = (heightDp * gapFraction / 2f).dp
+        val gap = gapDp.dp
         Box(
             modifier = Modifier
                 .then(
                     if (vertical) Modifier.padding(vertical = gap)
                     else Modifier.padding(horizontal = gap)
                 )
-                .size(width = (heightDp * areaFraction + cameraSpace).dp, height = (heightDp * areaFraction).dp)
-                .clip(CircleShape)
-                .clickable(onClick = onToggle)
-                .semantics { contentDescription = description },
+                .size(width = slotWidth, height = slotHeight),
             // The dot keeps its distance from the outer edge; the extra room is all on the camera side.
             contentAlignment = Alignment.CenterEnd,
         ) {
@@ -304,6 +330,19 @@ private fun DeafenButton(
                     .size((heightDp * dotFraction).dp)
                     .clip(CircleShape)
                     .background(if (deafened) DEAFEN_ON_COLOR else DEAFEN_OFF_COLOR),
+            )
+            // Larger than the slot on purpose, and without a ripple: the colour is the feedback.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .offset(x = touchOffsetX, y = touchOffsetY)
+                    .requiredSize(width = touchWidth, height = touchHeight)
+                    .clickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = onToggle,
+                    )
+                    .semantics { contentDescription = description },
             )
         }
     }
