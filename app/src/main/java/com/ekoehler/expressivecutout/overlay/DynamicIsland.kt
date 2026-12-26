@@ -4,6 +4,7 @@ import android.graphics.drawable.AdaptiveIconDrawable
 import android.os.Build
 import android.os.SystemClock
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Rect
@@ -360,8 +361,16 @@ internal fun calculateExpandedNotificationHeightDp(
 
 /** The seek bar's parts: the upright handle, the thick track it rides on and the times below. */
 private const val MEDIA_SEEK_HANDLE_HEIGHT_DP = 32
-private const val MEDIA_SEEK_HANDLE_WIDTH_DP = 3
-private const val MEDIA_SEEK_TRACK_HEIGHT_DP = 12
+private const val MEDIA_SEEK_HANDLE_WIDTH_DP = 4
+private const val MEDIA_SEEK_TRACK_HEIGHT_DP = 5
+
+/** The played part's snake-like wave: it starts at the handle (the head) and travels backwards. */
+private const val MEDIA_WAVE_AMPLITUDE_DP = 4
+private const val MEDIA_WAVE_LENGTH_DP = 28
+private const val MEDIA_WAVE_RADIANS_PER_SECOND = 4.2f
+/** The stretch behind the head over which the wave grows, so the body joins the head smoothly. */
+private const val MEDIA_WAVE_NECK_DP = 10
+private const val MEDIA_SEEK_HEAD_HEIGHT_DP = 18
 private const val MEDIA_SEEK_GAP_DP = 4
 private const val MEDIA_SEEK_INNER_CORNER_DP = 2
 private const val MEDIA_SEEK_DOT_DP = 3
@@ -4709,10 +4718,25 @@ private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Flo
     var fraction by remember(progress) {
         mutableFloatStateOf(progress.fractionAt(SystemClock.elapsedRealtime()) ?: 0f)
     }
+    // Kept across snapshots so a seek or a track change doesn't make the wave jump.
+    var wavePhase by remember { mutableFloatStateOf(0f) }
+    // Flattens into a straight line while paused.
+    val waveAmplitude by animateFloatAsState(
+        targetValue = if (progress.speed > 0f) 1f else 0f,
+        animationSpec = tween(durationMillis = 400),
+        label = "mediaWaveAmplitude",
+    )
     LaunchedEffect(progress) {
         // Re-read every frame so the cursor glides; the session pushes nothing between real changes.
+        var lastFrame = 0L
         while (progress.speed > 0f) {
-            withFrameMillis { }
+            withFrameMillis { frame ->
+                if (lastFrame != 0L) {
+                    wavePhase = (wavePhase + (frame - lastFrame) / 1000f * MEDIA_WAVE_RADIANS_PER_SECOND) %
+                        (2f * kotlin.math.PI.toFloat())
+                }
+                lastFrame = frame
+            }
             fraction = progress.fractionAt(SystemClock.elapsedRealtime()) ?: 0f
         }
     }
@@ -4728,13 +4752,26 @@ private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Flo
             val top = (size.height - track) / 2f
             val x = (size.width * shown).coerceIn(handle / 2f, size.width - handle / 2f)
 
-            val playedEnd = x - handle / 2f - gap
-            if (playedEnd > 0f) {
-                val played = RoundRect(
-                    Rect(0f, top, playedEnd, top + track),
-                    topLeft = outer, topRight = inner, bottomRight = inner, bottomLeft = outer,
-                )
-                drawPath(Path().apply { addRoundRect(played) }, color)
+            // The played part is the snake's body: flat at the head, waving towards the tail.
+            val tail = track / 2f
+            if (x > tail) {
+                val amplitude = MEDIA_WAVE_AMPLITUDE_DP.dp.toPx() * waveAmplitude
+                val waveLength = MEDIA_WAVE_LENGTH_DP.dp.toPx()
+                val neck = MEDIA_WAVE_NECK_DP.dp.toPx()
+                fun waveY(at: Float): Float {
+                    val behind = x - at
+                    val angle = behind / waveLength * 2f * kotlin.math.PI.toFloat() - wavePhase
+                    return size.height / 2f +
+                        kotlin.math.sin(angle) * amplitude * (behind / neck).coerceAtMost(1f)
+                }
+                val body = Path()
+                body.moveTo(tail, waveY(tail))
+                var at = tail
+                while (at < x) {
+                    at = (at + 1.dp.toPx()).coerceAtMost(x)
+                    body.lineTo(at, waveY(at))
+                }
+                drawPath(body, color, style = Stroke(width = track, cap = StrokeCap.Round))
             }
             val restStart = x + handle / 2f + gap
             if (restStart < size.width) {
@@ -4749,10 +4786,12 @@ private fun MediaProgressBar(progress: MediaProgress?, color: Color, picked: Flo
             if (restStart < dotX - MEDIA_SEEK_DOT_DP.dp.toPx()) {
                 drawCircle(color, MEDIA_SEEK_DOT_DP.dp.toPx() / 2f, Offset(dotX, size.height / 2f))
             }
+            // The head.
+            val headHeight = MEDIA_SEEK_HEAD_HEIGHT_DP.dp.toPx()
             drawRoundRect(
                 color = color,
-                topLeft = Offset(x - handle / 2f, 0f),
-                size = Size(handle, size.height),
+                topLeft = Offset(x - handle / 2f, (size.height - headHeight) / 2f),
+                size = Size(handle, headHeight),
                 cornerRadius = CornerRadius(handle / 2f),
             )
         }
@@ -5992,6 +6031,11 @@ internal fun AlbumArt(
     val strokeWidth = if (strokeColor != null) size * ALBUM_RING_STROKE_FRACTION else 0.dp
     val gap = if (strokeColor != null) size * ALBUM_STROKE_GAP_FRACTION else 0.dp
     val coverSize = size - (strokeWidth + gap) * 2
+    // Shrunk ahead of drawing to the cover's own size, in steps of 64 px so a size that is animating
+    // doesn't redo the work on every frame.
+    val coverPx = with(LocalDensity.current) { coverSize.roundToPx() }
+    val targetPx = (coverPx + 63) / 64 * 64
+    val cover = remember(bitmap, targetPx) { bitmap.downscaledTo(targetPx) }
 
     Box(
         modifier = modifier
@@ -6012,14 +6056,15 @@ internal fun AlbumArt(
             )
         }
         androidx.compose.foundation.Image(
-            bitmap = bitmap,
+            bitmap = cover,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(strokeWidth + gap)
-                .rotate(if (rotate) angle.value else 0f)
-                .clip(albumArtShape(round, coverSize)),
+                // Clipped before turning: the round edge stays still and only the picture spins.
+                .clip(albumArtShape(round, coverSize))
+                .rotate(if (rotate) angle.value else 0f),
         )
     }
 }

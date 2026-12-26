@@ -165,31 +165,43 @@ class MediaPlaybackMonitor(private val context: Context) {
 
     /** Attach callbacks to newly active sessions and detach ones that have gone away. */
     private fun rebind(controllers: List<MediaController>) {
-        val current = controllers.toSet()
-        watched.keys.filter { it !in current }.toList().forEach(::detach)
+        // The system hands out new controller objects on every change, so the same session is
+        // recognised by its token. Comparing objects dropped every session for a moment, which closed
+        // the music tile and opened it again.
+        val tokens = controllers.map { it.sessionToken }.toSet()
+        watched.keys.filter { it.sessionToken !in tokens }.toList().forEach(::release)
+        val known = watched.keys.associateBy { it.sessionToken }
+        val ordered = LinkedHashMap<MediaController, MediaController.Callback>()
 
-        controllers.filter { it !in watched }.forEach { controller ->
+        controllers.forEach { incoming ->
+            val kept = known[incoming.sessionToken]
+            if (kept != null) {
+                watched[kept]?.let { ordered[kept] = it }
+                return@forEach
+            }
             val callback = object : MediaController.Callback() {
                 override fun onPlaybackStateChanged(state: PlaybackState?) = sync()
                 override fun onMetadataChanged(metadata: MediaMetadata?) = sync()
-                override fun onSessionDestroyed() = detach(controller)
+                override fun onSessionDestroyed() = detach(incoming)
             }
-            watched[controller] = callback
-            controller.registerCallback(callback)
+            ordered[incoming] = callback
+            incoming.registerCallback(callback)
         }
+        // Keep the system's priority order.
+        watched.clear()
+        watched.putAll(ordered)
         sync()
     }
 
-    /** Stops watching one controller and re-syncs, for a session that has gone away. */
-    private fun detach(controller: MediaController) {
+    private fun release(controller: MediaController) {
         watched.remove(controller)?.let { controller.unregisterCallback(it) }
+    }
+
+    private fun detach(controller: MediaController) {
+        release(controller)
         sync()
     }
 
-    /**
-     * Whether the package is a voice assistant. Assistants publish a media session for their own
-     * chime, which would otherwise pop a music tile for a sound the user never started.
-     */
     private fun isAssistantPackage(packageName: String): Boolean {
         val pkg = packageName.lowercase()
         return pkg == "com.google.android.googlequicksearchbox" ||
@@ -223,11 +235,12 @@ class MediaPlaybackMonitor(private val context: Context) {
             ?: current
             ?: validControllers.firstOrNull()
 
-        // Some players report "stopped" for an instant between tracks. Falling straight to another,
-        // paused session would flash its cover, so give the shown one a moment to come back.
+        // Some players report "stopped", or replace their session, for an instant between tracks.
+        // Dropping the tile, or flashing another paused session's cover, would look like the island
+        // closing and reopening, so give the shown one a moment to come back.
         val shown = currentController
-        if (shown != null && shown in watched && current == null && primary?.isPlaying != true &&
-            primary != null && shown.packageName !in disabledApps
+        if (shown != null && current == null && primary?.isPlaying != true &&
+            (primary == null || shown in watched) && shown.packageName !in disabledApps
         ) {
             if (switchJob == null) {
                 switchJob = scope.launch {
@@ -397,9 +410,12 @@ class MediaPlaybackMonitor(private val context: Context) {
         // The display icon is often a small thumbnail, so it is the last resort.
         ?: getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)?.toArtImageBitmap()
 
-    /** The larger of two covers; [first] wins a tie. */
+    /**
+     * The cover with more real detail once cropped to a square, judged by its short side (a wide
+     * video frame has many pixels that get cut off); [first] wins a tie.
+     */
     private fun sharpest(first: ImageBitmap?, second: ImageBitmap?): ImageBitmap? =
-        listOfNotNull(first, second).maxByOrNull { it.width * it.height }
+        listOfNotNull(first, second).maxByOrNull { minOf(it.width, it.height) }
 
     private fun Uri.loadCached(trackKey: String): ImageBitmap? {
         // Remote covers can't be read (the app has no network access), so don't try on every sync.

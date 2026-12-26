@@ -44,7 +44,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** A headset at this charge or less keeps its battery warning up until it is swiped away. */
-internal const val HEADPHONE_LOW_PERCENT = 20
+internal const val HEADPHONE_LOW_PERCENT = 30
 
 /**
  * Listens for device-level events and republishes each as a rich [CutoutSignal.System]

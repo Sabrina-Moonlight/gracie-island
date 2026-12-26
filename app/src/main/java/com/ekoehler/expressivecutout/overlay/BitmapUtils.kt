@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.graphics.createBitmap
+import kotlin.math.roundToInt
 
 /** Log tag for the bitmap decoding below, which fails softly rather than throwing. */
 private const val TAG = "BitmapUtils"
@@ -165,3 +166,24 @@ private fun Bitmap.scaledToMax(maxPx: Int): Bitmap {
     val scale = maxPx.toFloat() / longest
     return Bitmap.createScaledBitmap(this, (width * scale).toInt(), (height * scale).toInt(), true)
 }
+
+/**
+ * A copy shrunk so its short side is about [px], halving step by step. Drawing a large cover
+ * straight into a small circle skips most of its pixels and leaves jagged, shimmering edges,
+ * worse while it spins. An image already that small comes back unchanged.
+ */
+fun ImageBitmap.downscaledTo(px: Int): ImageBitmap = runCatching {
+    if (px <= 0 || minOf(width, height) <= px) return@runCatching this
+    var current = asAndroidBitmap()
+    if (current.config == Bitmap.Config.HARDWARE) current = current.copy(Bitmap.Config.ARGB_8888, false)
+    while (minOf(current.width, current.height) >= px * 2) {
+        current = Bitmap.createScaledBitmap(current, current.width / 2, current.height / 2, true)
+    }
+    val scale = px.toFloat() / minOf(current.width, current.height)
+    Bitmap.createScaledBitmap(
+        current,
+        (current.width * scale).roundToInt(),
+        (current.height * scale).roundToInt(),
+        true,
+    ).asImageBitmap()
+}.getOrDefault(this)
