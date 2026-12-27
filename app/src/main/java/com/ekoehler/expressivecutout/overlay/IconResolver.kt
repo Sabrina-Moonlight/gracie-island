@@ -76,6 +76,9 @@ fun SystemEventType.customIconRes(): Int? = when (this) {
     else -> null
 }
 
+/** Whether a connected headset is a pair of AirPods, going by the Bluetooth name it announces. */
+internal fun isAirPodsName(name: String?): Boolean = name?.contains("airpods", ignoreCase = true) == true
+
 /**
  * Whether this event's animation loops by default — mirrors its [animatedIcon]'s own iterations, so
  * the per-event "Loop" toggle starts from the built-in behaviour (charging loops, unlock plays once).
@@ -488,9 +491,16 @@ class IconResolver(private val context: Context) {
                 1
             },
         )
+        // AirPods announce themselves with their own artwork instead of the generic headphones.
+        val airPods = if (type == SystemEventType.HEADPHONES_CONNECTED && isAirPodsName(payload.subtitle)) {
+            customGlyph(R.drawable.ic_earbuds)
+        } else {
+            null
+        }
         val icon = customIcons[type]?.toIslandIconOrNull()
             ?: payload.iconBitmap?.let { IslandIcon.Raster(it.asImageBitmap()) }
             ?: payload.vectorIconName?.let { MaterialIconCatalog.iconFor(it)?.let(IslandIcon::Vector) }
+            ?: airPods
             ?: animated
             ?: type.customIconRes()?.let(::customGlyph)
             ?: IslandIcon.Vector(type.defaultIcon)
@@ -531,6 +541,7 @@ class IconResolver(private val context: Context) {
             trailingTextColor = trailingTextColor,
             showsTextWhenStuck = type == SystemEventType.HEADPHONE_BATTERY,
             progressData = payload.progress,
+            showsCompleteCheck = isDownload,
             hotspot = hotspotCard,
         )
     }

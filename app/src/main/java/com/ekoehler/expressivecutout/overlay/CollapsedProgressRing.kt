@@ -46,8 +46,8 @@ private const val LOADING_MIN_SWEEP = 22f
 private const val LOADING_STRETCH = 250f
 
 /**
- * The progress ring on the trailing edge of the collapsed pill. With a percentage it fills up and
- * ends in a check mark; without one it spins as a loading arc.
+ * The progress ring on the trailing edge of the collapsed pill. With a percentage it fills up, ending
+ * in a check mark only when [showsCheck]; without one (or still at zero) it spins as a loading arc.
  */
 @Composable
 internal fun CollapsedProgressRing(
@@ -56,24 +56,24 @@ internal fun CollapsedProgressRing(
     color: Color,
     trackColor: Color,
     checkColor: Color,
+    showsCheck: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val ringSize = (heightDp * PROGRESS_RING_SIZE_FRACTION).dp
     val strokeWidth = (heightDp * RING_STROKE_FRACTION).dp
 
-    if (progress.isIndeterminate) {
+    if (progress.isWaiting) {
         LoadingRing(color, trackColor, strokeWidth.value, modifier.size(ringSize))
         return
     }
 
-    val fraction = if (progress.max <= 0) 0f
-        else (progress.current.toFloat() / progress.max).coerceIn(0f, 1f)
+    val fraction = (progress.current.toFloat() / progress.max).coerceIn(0f, 1f)
     val animatedFraction by animateFloatAsState(
         targetValue = fraction,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "collapsedProgress",
     )
-    val isComplete = progress.isComplete
+    val isComplete = showsCheck && progress.isComplete
     val fillScale by animateFloatAsState(
         targetValue = if (isComplete) 1f else 0f,
         animationSpec = spring(

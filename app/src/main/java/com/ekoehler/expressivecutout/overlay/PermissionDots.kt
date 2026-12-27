@@ -1,6 +1,7 @@
 package com.ekoehler.expressivecutout.overlay
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -14,12 +15,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -198,6 +202,7 @@ internal fun PermissionDotRow(
     modifier: Modifier = Modifier,
     vertical: Boolean = false,
     fullSizeDots: Boolean = false,
+    onLeft: Boolean = false,
     deafened: Boolean = false,
     onToggleDeafen: () -> Unit = {},
 ) {
@@ -205,14 +210,22 @@ internal fun PermissionDotRow(
     // [fullSizeDots] keeps the dots at their normal size even when stacked: the pill stuck to the
     // camera is long, so there is no need to shrink them.
     val dots: @Composable () -> Unit = {
-        DeafenButton(usage.microphone, heightDp, vertical, fullSizeDots, deafened, onToggleDeafen)
+        DeafenButton(usage.microphone, heightDp, vertical, fullSizeDots, onLeft, deafened, onToggleDeafen)
         PermissionDot(usage.camera, colors.camera.resolve(), heightDp, vertical, fullSizeDots)
         PermissionDot(usage.location, colors.location.resolve(), heightDp, vertical, fullSizeDots)
     }
 
     if (vertical) {
+        // The microphone's camera room goes beside the whole column, so its dots stay in line.
+        val cameraSpace by animateDpAsState(
+            targetValue = if (usage.microphone && !fullSizeDots) DEAFEN_CAMERA_SPACE_DP.dp else 0.dp,
+            label = "deafenCameraSpace",
+        )
         Column(
-            modifier = modifier,
+            modifier = modifier.padding(
+                start = if (onLeft) 0.dp else cameraSpace,
+                end = if (onLeft) cameraSpace else 0.dp,
+            ),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             dots()
@@ -223,9 +236,22 @@ internal fun PermissionDotRow(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             dots()
+            // On the left the camera is past the last dot, so the microphone's room goes there
+            // rather than between its dot and the others.
+            AnimatedVisibility(
+                visible = usage.microphone && onLeft,
+                enter = expandHorizontally(clip = false),
+                exit = shrinkHorizontally(clip = false),
+            ) {
+                Spacer(Modifier.width(deafenTrailingRoomDp(heightDp).dp))
+            }
         }
     }
 }
+
+/** What the microphone's slot holds past its dot on the camera side, on a horizontal row. */
+private fun deafenTrailingRoomDp(heightDp: Int): Float =
+    heightDp * (DEAFEN_SIZE_FRACTION - DOT_SIZE_FRACTION) / 2f + DEAFEN_CAMERA_SPACE_DP
 
 /**
  * One dot, popping in and out with the resource it stands for while its slot — the dot plus half a
@@ -277,6 +303,7 @@ private fun DeafenButton(
     heightDp: Int,
     vertical: Boolean,
     fullSize: Boolean,
+    onLeft: Boolean,
     deafened: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -291,6 +318,13 @@ private fun DeafenButton(
     val stuck = vertical && fullSize
     val slotWidth = (heightDp * areaFraction + cameraSpace).dp
     val slotHeight = (heightDp * areaFraction).dp
+    // The room the slot takes in the layout: stacked, the column adds the camera room itself; on the
+    // left, the row adds it after the last dot. The tap area stays where the whole slot would be.
+    val layoutWidth = when {
+        vertical -> slotHeight
+        onLeft -> slotWidth - deafenTrailingRoomDp(heightDp).dp
+        else -> slotWidth
+    }
     val gapDp = heightDp * gapFraction / 2f
     val endInset = permissionDotEndInsetDp(heightDp)
     // Along the pill the tap area runs on to the pill's end; stacked, it is centred on the slot.
@@ -299,7 +333,12 @@ private fun DeafenButton(
         else -> slotWidth + (endInset + gapDp * 2f).dp
     }
     val touchHeight = if (stuck) (heightDp * STUCK_DEAFEN_TOUCH_FRACTION).dp else heightDp.dp
-    val touchOffsetX = if (stuck) 0.dp else (endInset / 2f).dp
+    val unlaidHalf = (slotWidth - layoutWidth) / 2f
+    val touchOffsetX = when {
+        stuck -> 0.dp
+        vertical && !onLeft -> (endInset / 2f).dp - unlaidHalf
+        else -> (endInset / 2f).dp + unlaidHalf
+    }
     // Stuck to the camera the slot sits near the pill's end, so the area is pulled up to start there.
     val touchOffsetY = if (stuck) {
         (heightDp * STUCK_DEAFEN_TOUCH_FRACTION / 2f - endInset - gapDp - heightDp * areaFraction / 2f).dp
@@ -320,13 +359,21 @@ private fun DeafenButton(
                     if (vertical) Modifier.padding(vertical = gap)
                     else Modifier.padding(horizontal = gap)
                 )
-                .size(width = slotWidth, height = slotHeight),
-            // The dot keeps its distance from the outer edge; the extra room is all on the camera side.
-            contentAlignment = Alignment.CenterEnd,
+                .size(width = layoutWidth, height = slotHeight),
+            // Stacked, the dot is centred in line with the others. In a row it keeps to the icon's or
+            // the outer edge's side.
+            contentAlignment = when {
+                vertical -> Alignment.Center
+                onLeft -> Alignment.CenterStart
+                else -> Alignment.CenterEnd
+            },
         ) {
             Box(
                 modifier = Modifier
-                    .padding(end = (heightDp * (areaFraction - dotFraction) / 2f).dp)
+                    .padding(
+                        start = if (!vertical && onLeft) (heightDp * (areaFraction - dotFraction) / 2f).dp else 0.dp,
+                        end = if (!vertical && !onLeft) (heightDp * (areaFraction - dotFraction) / 2f).dp else 0.dp,
+                    )
                     .size((heightDp * dotFraction).dp)
                     .clip(CircleShape)
                     .background(if (deafened) DEAFEN_ON_COLOR else DEAFEN_OFF_COLOR),

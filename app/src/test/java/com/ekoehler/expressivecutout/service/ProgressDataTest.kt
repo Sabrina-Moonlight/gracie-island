@@ -38,4 +38,10 @@ class ProgressDataTest {
         val negativeMax = ProgressData(max = -1, current = 0, isIndeterminate = false)
         assertFalse("Progress with negative max should not report complete", negativeMax.isComplete)
     }
+
+    @Test
+    fun zeroProgressIsWaiting() {
+        assertTrue(ProgressData(max = 100, current = 0).isWaiting)
+        assertFalse(ProgressData(max = 100, current = 1).isWaiting)
+    }
 }

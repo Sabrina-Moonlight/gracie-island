@@ -35,8 +35,10 @@ import com.ekoehler.expressivecutout.data.BehaviourPreferences
 import com.ekoehler.expressivecutout.data.StatusBarPreferences
 import com.ekoehler.expressivecutout.data.BehaviourSettings
 import com.ekoehler.expressivecutout.data.EventPreferences
+import com.ekoehler.expressivecutout.R
 import com.ekoehler.expressivecutout.events.CallNotificationParser
 import com.ekoehler.expressivecutout.events.DownloadNotificationParser
+import com.ekoehler.expressivecutout.events.DownloadTracker
 import com.ekoehler.expressivecutout.events.TimerNotificationParser
 import com.ekoehler.expressivecutout.overlay.NotificationHeaderResolver
 import com.ekoehler.expressivecutout.system.AppLocale
@@ -57,6 +59,10 @@ data class ProgressData(
     /** True when this progress has reached its maximum and is not indeterminate. */
     val isComplete: Boolean
         get() = !isIndeterminate && max > 0 && current >= max
+
+    /** True when there is no progress to draw yet, so the loading animation is shown instead of an empty bar. */
+    val isWaiting: Boolean
+        get() = isIndeterminate || max <= 0 || current <= 0
 }
 
 /**
@@ -140,8 +146,14 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      */
     private val downloadStates = LinkedHashMap<String, DownloadNotificationParser.State>()
 
-    /** The last progress percentage emitted per download notification key, so only real changes are sent. */
-    private val downloadPercents = HashMap<String, Int>()
+    /** The downloads running now, shown together on the one download pill. Main-thread only. */
+    private val downloads = DownloadTracker()
+
+    /** What the download pill was last sent, so only real changes are sent. */
+    private var shownDownload: DownloadTracker.Summary? = null
+
+    /** Running while "Download complete" is up and other downloads wait to take the pill back. */
+    private var downloadResumeJob: Job? = null
 
     /**
      * When a finished download was last announced, by file and app, so a browser that re-posts its
@@ -325,6 +337,13 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                     .collect { enabled ->
                         downloadEventsEnabled = enabled[SystemEventType.DOWNLOAD_STARTED] != false ||
                             enabled[SystemEventType.DOWNLOAD_COMPLETE] != false
+                        // Switched off: nothing is followed any more, so nothing stale comes back later.
+                        if (!downloadEventsEnabled) {
+                            downloads.clear()
+                            downloadStates.clear()
+                            shownDownload = null
+                            downloadResumeJob?.cancel()
+                        }
                     }
             }
         }
@@ -812,29 +831,29 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      */
     private fun handleDownload(sbn: StatusBarNotification): Boolean {
         if (!downloadEventsEnabled) return false
-        val download = DownloadNotificationParser.parse(sbn) ?: return false
+        val download = DownloadNotificationParser.parse(
+            sbn,
+            alreadyRunning = downloadStates[sbn.key] == DownloadNotificationParser.State.IN_PROGRESS,
+        ) ?: return false
 
         val previous = downloadStates.put(sbn.key, download.state)
         while (downloadStates.size > MAX_TRACKED_KEYS) downloadStates.remove(downloadStates.keys.first())
 
         when (download.state) {
             DownloadNotificationParser.State.IN_PROGRESS -> {
-                // The event is emitted on the first sighting and again whenever the percentage moves,
+                // The event is emitted on the first sighting and again whenever what it shows moves,
                 // so the ring on the pill follows the download instead of staying frozen.
                 // Browsers often post an indeterminate bar (size unknown) or write the percentage in the
                 // text only: fall back to that. When neither gives a real percentage the download is
                 // shown as indeterminate, so the pill draws its loading ring.
                 val measured = getProgressDataOrNull(sbn)
                     ?: downloadPercentFromText(sbn)?.let { ProgressData(max = 100, current = it, title = download.fileName) }
-                val percent = measured?.let { it.current * 100 / it.max.coerceAtLeast(1) } ?: UNKNOWN_PERCENT
-                val progress = measured ?: ProgressData(isIndeterminate = true, title = download.fileName)
-                val lastPercent = downloadPercents.put(sbn.key, percent)
-                if (previous != DownloadNotificationParser.State.IN_PROGRESS || lastPercent != percent) {
-                    emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, sbn.packageName, download.fileName, progress)
-                }
+                val percent = measured?.let { (it.current * 100L / it.max.coerceAtLeast(1)).toInt() }
+                downloads.put(sbn.key, DownloadTracker.Active(sbn.packageName, download.fileName, percent))
+                showRunningDownloads()
             }
             DownloadNotificationParser.State.COMPLETE -> {
-                downloadPercents.remove(sbn.key)
+                downloads.remove(sbn.key)
                 if (previous != DownloadNotificationParser.State.COMPLETE) {
                     val now = SystemClock.elapsedRealtime()
                     val fingerprint = "${sbn.packageName}|${download.fileName.orEmpty()}"
@@ -845,11 +864,38 @@ class CutoutNotificationListenerService : NotificationListenerService() {
                             downloadCompletedAt.remove(downloadCompletedAt.keys.first())
                         }
                         emitDownloadEvent(SystemEventType.DOWNLOAD_COMPLETE, sbn.packageName, download.fileName)
+                        resumeRunningDownloads()
                     }
                 }
             }
         }
         return true
+    }
+
+    /** Sends the running downloads to the pill, unless they look as they did last time. */
+    private fun showRunningDownloads() {
+        if (downloadResumeJob?.isActive == true) return
+        val summary = downloads.summary() ?: return
+        if (summary == shownDownload) return
+        shownDownload = summary
+
+        val name = summary.fileName
+            ?: summary.count.takeIf { it > 1 }?.let { resources.getQuantityString(R.plurals.downloads_running, it, it) }
+        val progress = summary.percent?.let { ProgressData(max = 100, current = it, title = name) }
+            ?: ProgressData(isIndeterminate = true, title = name)
+        emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, summary.packageName, name, progress)
+    }
+
+    /** Brings the pill back to the downloads still running once "Download complete" has had its turn. */
+    private fun resumeRunningDownloads() {
+        shownDownload = null
+        downloadResumeJob?.cancel()
+        if (downloads.summary() == null) return
+        downloadResumeJob = scope.launch {
+            delay(DOWNLOAD_RESUME_MS)
+            downloadResumeJob = null
+            showRunningDownloads()
+        }
     }
 
     /** A percentage written in a download notification's text (\"45%\"), or null when there is none. */
@@ -923,10 +969,17 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         sbn?.key?.let { key ->
             cancelPendingHold(key)
             // A download that disappears while still running was cancelled or failed: end its event.
+            // Any other download still running keeps the pill.
             if (downloadStates.remove(key) == DownloadNotificationParser.State.IN_PROGRESS) {
-                IslandEventBus.emit(CutoutSignal.SystemEnded(SystemEventType.DOWNLOAD_STARTED))
+                downloads.remove(key)
+                if (downloads.summary() == null) {
+                    downloadResumeJob?.cancel()
+                    shownDownload = null
+                    IslandEventBus.emit(CutoutSignal.SystemEnded(SystemEventType.DOWNLOAD_STARTED))
+                } else {
+                    showRunningDownloads()
+                }
             }
-            downloadPercents.remove(key)
         }
         // Clears time cutout when timer finishes or reset
         if (sbn?.key != null && sbn.key == currentTimerKey) {
@@ -1293,8 +1346,8 @@ class CutoutNotificationListenerService : NotificationListenerService() {
          */
         private const val MAX_TRACKED_KEYS = 64
 
-        /** Stand-in "percentage" for a download whose progress is unknown, so a change to or from it re-emits. */
-        private const val UNKNOWN_PERCENT = -1
+        /** How long "Download complete" stays before the downloads still running take the pill back. */
+        private const val DOWNLOAD_RESUME_MS = 3_000L
 
         /**
          * How long a finished download stays announced, so the same file finishing under a re-posted

@@ -10,7 +10,8 @@ import android.service.notification.StatusBarNotification
  *
  * A notification counts as a download when it comes from the system download providers or is posted
  * on a channel with "download" in its id (browsers and file apps name theirs `downloads` and
- * `completed_downloads`). Nothing here reads anything beyond the notification's own title and flags.
+ * `completed_downloads`), or is a progress bar posted by a web browser, whatever its channel is
+ * called. Nothing here reads anything beyond the notification's own title and flags.
  */
 object DownloadNotificationParser {
 
@@ -25,20 +26,36 @@ object DownloadNotificationParser {
         "com.google.android.providers.downloads.ui",
     )
 
-    /** Returns the download [sbn] stands for, or null when it is not a download notification. */
-    fun parse(sbn: StatusBarNotification): Download? {
+    private val BROWSER_PACKAGES = setOf(
+        "com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary",
+        "org.mozilla.firefox", "org.mozilla.firefox_beta", "org.mozilla.fenix", "org.mozilla.focus",
+        "com.microsoft.emmx", "com.brave.browser", "com.vivaldi.browser", "com.kiwibrowser.browser",
+        "com.opera.browser", "com.opera.gx", "com.opera.mini.native",
+        "com.sec.android.app.sbrowser", "com.sec.android.app.sbrowser.beta",
+        "com.duckduckgo.mobile.android", "com.mi.globalbrowser", "com.UCMobile.intl", "com.yandex.browser",
+    )
+
+    /**
+     * Returns the download [sbn] stands for, or null when it is not a download notification.
+     * [alreadyRunning] is true for a notification already followed as a download, so the update that
+     * drops its bar still counts and ends it.
+     */
+    fun parse(sbn: StatusBarNotification, alreadyRunning: Boolean = false): Download? {
         val notification = sbn.notification ?: return null
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
 
         val channel = notification.channelId?.lowercase().orEmpty()
-        val isDownload = sbn.packageName in DOWNLOAD_PACKAGES || "download" in channel
-        if (!isDownload) return null
-
         val extras = notification.extras
         val max = extras?.getInt(Notification.EXTRA_PROGRESS_MAX, 0) ?: 0
         val current = extras?.getInt(Notification.EXTRA_PROGRESS, 0) ?: 0
         val indeterminate = extras?.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE, false) ?: false
         val ongoing = notification.flags and Notification.FLAG_ONGOING_EVENT != 0
+
+        val isDownload = alreadyRunning ||
+            sbn.packageName in DOWNLOAD_PACKAGES ||
+            "download" in channel || "descarga" in channel ||
+            (sbn.packageName in BROWSER_PACKAGES && (indeterminate || max > 0))
+        if (!isDownload) return null
 
         // Still running: marked ongoing, or carrying a bar that has not reached its end. A finished
         // download is neither, whatever channel it is posted on.

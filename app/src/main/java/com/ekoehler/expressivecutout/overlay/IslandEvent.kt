@@ -137,6 +137,8 @@ data class IslandEvent(
      * Is null otherwise
      */
     val progressData: ProgressData? = null,
+    /** Whether a finished progress ring turns into a check mark: only the Downloads system event does. */
+    val showsCompleteCheck: Boolean = false,
     /** The package name of the app that posted this event, if any. */
     val packageName: String? = null,
     /** The primary branding color extracted from the posting app's default launcher icon, if any. */

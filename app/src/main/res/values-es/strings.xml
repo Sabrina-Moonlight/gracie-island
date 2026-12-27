@@ -793,4 +793,8 @@
     <string name="hotspot_turn_off_color">Color del botón Desactivar</string>
     <string name="hotspot_turn_off">Desactivar</string>
     <string name="hotspot_turn_off_failed">No se pudo desactivar el punto de acceso</string>
+    <plurals name="downloads_running">
+        <item quantity="one">%d descarga</item>
+        <item quantity="other">%d descargas</item>
+    </plurals>
 </resources>

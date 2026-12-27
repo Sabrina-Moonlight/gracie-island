@@ -87,6 +87,17 @@ internal fun splitPill(
     // Dots go on the side away from the bubble, where the pill has room to grow.
     val dotsAfterBadge = if (asRight) permissionDotLeadingInsetDp(dots, heightDp, vertical).toFloat() else 0f
 
+    // The microphone keeps empty room on its camera side. With something else between the dots and
+    // the camera that room isn't needed, and keeping it would push that content away from the icon.
+    // Except beside the music button, which the microphone's tap area would then cover.
+    val hasButton = event?.media?.let { it.rightButton && !it.miniPlayer } == true
+    val micRoom = if (hasButton) {
+        0f
+    } else {
+        (permissionDotRowWidthDp(dots, heightDp, vertical) -
+            permissionDotVisibleWidthDp(dots, heightDp, vertical)).toFloat()
+    }
+
     val content = event?.collapsedTrailingContentWidthDp(heightDp, false) ?: 0f
     val trailingGroup = (if (statusBox > 0f) statusBox + gap else 0f) +
         (if (content > 0f) content + heightDp * COLLAPSED_TRAILING_INSET_FRACTION else 0f)
@@ -97,16 +108,24 @@ internal fun splitPill(
     var merged = emptyInfo
     var emptyDotsLeft = 0f
     var emptyDotsRight = 0f
+    var trimmedDotRoom = 0f
     if (hasItems) {
         val dotRoom = emptyPillDotRoomDp(dots, heightDp, vertical)
-        if (bubbleOnRight) emptyDotsLeft = dotRoom else emptyDotsRight = dotRoom
+        // Widgets sharing the dots' side sit right beside them.
+        val dotsSide = if (bubbleOnRight) emptyInfo.left else emptyInfo.right
+        val trimmedRoom = (dotRoom - micRoom).coerceAtLeast(0f)
+        trimmedDotRoom = trimmedRoom
+        val keptRoom = if (dotsSide.any { it.isVisible(sweData) }) trimmedRoom else dotRoom
+        if (bubbleOnRight) emptyDotsLeft = keptRoom else emptyDotsRight = keptRoom
+        val movedLeft = if (bubbleOnRight) trimmedRoom else 0f
+        val movedRight = if (bubbleOnRight) 0f else trimmedRoom
         merged = EmptyPillInfoSettings(
             left = if (bubbleOnRight) emptyInfo.left + emptyInfo.right else emptyList(),
             right = if (bubbleOnRight) emptyList() else emptyInfo.left + emptyInfo.right,
         )
         val bare = emptyPillSideWidthsDp(emptyInfo, heightDp, density, sweData)
         val kept = emptyPillSideWidthsDp(emptyInfo, heightDp, density, sweData, emptyDotsLeft, emptyDotsRight)
-        val moved = emptyPillSideWidthsDp(merged, heightDp, density, sweData, emptyDotsLeft, emptyDotsRight)
+        val moved = emptyPillSideWidthsDp(merged, heightDp, density, sweData, movedLeft, movedRight)
         nearNeed = if (bubbleOnRight) bare.second else bare.first
         farKept = if (bubbleOnRight) kept.first else kept.second
         farMoved = if (bubbleOnRight) moved.first else moved.second
@@ -115,7 +134,7 @@ internal fun splitPill(
         farKept = (if (hasBadge) badgeInset + badge else 0f) + dotsAfterBadge
         // The status box already brings its own gap; bare content trades it for the wider one.
         val extraGap = if (trailingGroup > 0f) iconGap - (if (statusBox > 0f) 0f else gap) else 0f
-        farMoved = farKept + trailingGroup + extraGap
+        farMoved = farKept + trailingGroup + extraGap - if (trailingGroup > 0f) micRoom else 0f
     }
 
     val cameraLeft = if (mirrored) -cameraRightEdgeDp else cameraLeftEdgeDp
@@ -135,7 +154,7 @@ internal fun splitPill(
     ) ?: return null
 
     val pastCamera = cameraRight + SPLIT_CAMERA_GAP_DP - edges.leftDp
-    val besideBadge = badge + badgeInset + dotsAfterBadge + iconGap
+    val besideBadge = badge + badgeInset + dotsAfterBadge - micRoom + iconGap
     val statusStart = if (asRight && edges.moved) besideBadge else pastCamera
     val trailingStart = if (asRight && edges.moved) {
         besideBadge + if (statusBox > 0f) statusBox + gap else 0f
@@ -151,8 +170,9 @@ internal fun splitPill(
         // Past the badge when there is one, else at the pill's outer edge.
         dotsStartDp = if (hasBadge) permissionDotStartInsetDp(heightDp) else emptyPillEdgeInsetDp(heightDp),
         emptyInfo = if (edges.moved) merged else emptyInfo,
-        emptyDotsLeftDp = emptyDotsLeft,
-        emptyDotsRightDp = emptyDotsRight,
+        // Moved, the dots' side holds every widget.
+        emptyDotsLeftDp = if (edges.moved && hasItems && bubbleOnRight) trimmedDotRoom else emptyDotsLeft,
+        emptyDotsRightDp = if (edges.moved && hasItems && !bubbleOnRight) trimmedDotRoom else emptyDotsRight,
         mirrored = mirrored,
     )
 }

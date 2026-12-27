@@ -799,4 +799,10 @@
     <string name="hotspot_turn_off_color">Колір кнопки вимкнення</string>
     <string name="hotspot_turn_off">Вимкнути</string>
     <string name="hotspot_turn_off_failed">Не вдалося вимкнути точку доступу</string>
+    <plurals name="downloads_running">
+        <item quantity="one">%d завантаження</item>
+        <item quantity="few">%d завантаження</item>
+        <item quantity="many">%d завантажень</item>
+        <item quantity="other">%d завантаження</item>
+    </plurals>
 </resources>

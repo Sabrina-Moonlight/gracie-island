@@ -834,4 +834,8 @@
     <string name="hotspot_turn_off_color">Turn off button color</string>
     <string name="hotspot_turn_off">Turn off</string>
     <string name="hotspot_turn_off_failed">Couldn\'t turn the hotspot off</string>
+    <plurals name="downloads_running">
+        <item quantity="one">%d download</item>
+        <item quantity="other">%d downloads</item>
+    </plurals>
 </resources>

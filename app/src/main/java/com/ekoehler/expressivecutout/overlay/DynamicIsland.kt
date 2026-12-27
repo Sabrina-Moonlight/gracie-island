@@ -646,6 +646,11 @@ fun DynamicIsland(
         else -> forcedExpanded ?: tapExpanded
     }
     val emptyPillHidden = emptyPill && !isExpanded && !showEmptyCutout
+    // Only the player of Stick to camera is placed at the side. Its collapse is seen here a few frames
+    // before the controller reports the pill as stuck again; without this the card would start
+    // shrinking into the horizontal pill and then jump to the vertical one.
+    @Suppress("NAME_SHADOWING")
+    val isStickToCamera = isStickToCamera || (sideInsetDp != null && !isExpanded)
 
     val boopScale = remember { Animatable(1f) }
     val pressExpand = remember { Animatable(0f) }
@@ -1822,6 +1827,7 @@ fun DynamicIsland(
                                 heightDp = collapsed.heightDp,
                                 vertical = permissionDotsVertical || dotsPlacement.stuck,
                                 fullSizeDots = dotsPlacement.stuck,
+                                onLeft = dotsPlacement.onLeft && !dotsPlacement.stuck,
                                 deafened = deafened,
                                 onToggleDeafen = { CallAudioBus.toggleDeafen(context) },
                                 modifier = if (dotsPlacement.stuck) {
@@ -3018,6 +3024,7 @@ private fun CollapsedContent(
                     barColor.luminance() > 0.5f -> Color.Black
                     else -> Color.White
                 },
+                showsCheck = event.showsCompleteCheck,
                 modifier = trailing(),
             )
         }
@@ -3933,7 +3940,7 @@ private fun ExpandedContent(
                             .padding(top = PROGRESS_BAR_TOP_GAP_DP.dp)
                             .requiredHeight(PROGRESS_BAR_HEIGHT_DP.dp)
                         lastProgressData?.let { p ->
-                            if (p.isIndeterminate) {
+                            if (p.isWaiting) {
                                 LinearProgressIndicator(
                                     modifier = barModifier,
                                     color = progressBarColor,

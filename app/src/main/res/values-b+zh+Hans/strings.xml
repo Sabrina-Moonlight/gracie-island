@@ -760,4 +760,7 @@
   <string name="cd_color_dynamic_on_tertiary">Material You 第三色内容色</string>
   <string name="cd_color_dynamic_on_surface">Material You 表面内容色</string>
   <string name="tooltip_dynamic_on">Material You（内容色）—— 主题为强调色或表面色搭配的前景色，让文字和图标清晰易读。</string>
+    <plurals name="downloads_running">
+        <item quantity="other">%d 个下载</item>
+    </plurals>
 </resources>
