@@ -535,6 +535,7 @@ fun DynamicIsland(
     // the card starts, and how wide it is. The edge is the one [isRotation270] names.
     sideInsetDp: Float? = null,
     sideWidthDp: Float? = null,
+    sideShiftYDp: Float = 0f,
     isRotation270: Boolean = false,
     /** Landscape only: which side of the screen the camera is on, so a swipe knows which way "toward it" is. */
     cameraOnRight: Boolean = false,
@@ -1471,7 +1472,8 @@ fun DynamicIsland(
         val stickAlignment = if (isRotation270) Alignment.CenterEnd else Alignment.CenterStart
         val stickPaddingStart = if (isStickToCamera && !isRotation270) offsetYDp.dp else 0.dp
         val stickPaddingEnd = if (isStickToCamera && isRotation270) offsetYDp.dp else 0.dp
-        val atSide = sideInsetDp != null
+        // Not once it is closing: the pill goes straight back onto the camera.
+        val atSide = sideInsetDp != null && !isStickToCamera
 
         val islandShape = cornerShape(
             revealTopLeft,
@@ -1509,7 +1511,7 @@ fun DynamicIsland(
                 )
                 .offset(
                     x = if (isStickToCamera || atSide) 0.dp else offsetX,
-                    y = if (atSide) 0.dp else offsetY,
+                    y = if (atSide) sideShiftYDp.dp else offsetY,
                 )
                 .then(
                     if (windowed) {
@@ -1645,7 +1647,8 @@ fun DynamicIsland(
                             expanded = isExpanded,
                             tiny = isTiny,
                         ),
-                        animationSpec = tween(scaled(150)),
+                        // Stuck to the camera the pill snaps narrow at once, so a fading player would be squashed into it.
+                        animationSpec = if (isStickToCamera) snap() else tween(scaled(150)),
                         // Watches presses on the open music player without taking them from its buttons.
                         modifier = Modifier.pointerInput(shownEvent?.id) {
                             awaitPointerEventScope {

@@ -680,6 +680,31 @@ class IslandOverlayController(private val context: Context) {
             behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA &&
             open && currentEvent.value?.media != null
 
+    /**
+     * Landscape with Stick to camera. The window then keeps one size and place for both the stuck pill
+     * and the open player: resizing it as the player closed made the island jump around.
+     */
+    private fun isStickWindow(): Boolean =
+        orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
+            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
+
+    private fun playerHeightPx(layout: IslandLayout): Int {
+        val dims = effectiveDims(layout, expanded = true)
+        // Centred on the camera, so the swipe-down stretch needs room at both ends.
+        val heightDp = dims.heightDp + dims.bottomEarDp + currentHeightBonusDp(true) +
+            (PULL_STRETCH_MAX_DP + WINDOW_MARGIN_DP) * 2
+        return (heightDp * density).toInt()
+    }
+
+    /** How far the player moves off the camera's line so a camera near a corner leaves it on screen. */
+    private fun playerShiftPx(layout: IslandLayout): Int {
+        val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return 0
+        val (_, heightPx) = currentScreenSizePx()
+        val offset = (bounds.centerY() - heightPx / 2f).roundToInt()
+        val room = ((heightPx - playerHeightPx(layout)) / 2).coerceAtLeast(0)
+        return offset.coerceIn(-room, room) - offset
+    }
+
     /** How far in from the camera's screen edge the player starts, so the hole never covers it. */
     private fun playerSideInsetDp(): Float {
         val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return PLAYER_SIDE_MARGIN_DP
@@ -949,6 +974,7 @@ class IslandOverlayController(private val context: Context) {
                             isStickToCamera = isStickToCamera,
                             sideInsetDp = if (playerAtCamera) playerSideInsetDp() else null,
                             sideWidthDp = if (playerAtCamera) playerSideWidthDp(layout) else null,
+                            sideShiftYDp = if (playerAtCamera) playerShiftPx(layout) / density else 0f,
                             isRotation270 = rot270,
                             snapGeometry = snapGeometry,
                             offsetYDp = layout.collapsed.offsetYDp,
@@ -1993,7 +2019,7 @@ class IslandOverlayController(private val context: Context) {
             val insetPx = (playerSideInsetDp() * density).toInt()
             val onRight = (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
             val left = if (onRight) viewWidth - insetPx - widthPx else insetPx
-            val top = (viewHeight - heightPx) / 2
+            val top = (viewHeight - heightPx) / 2 + playerShiftPx(layoutState.value)
             return Rect(
                 left.coerceAtLeast(0),
                 top.coerceAtLeast(0),
@@ -2053,14 +2079,7 @@ class IslandOverlayController(private val context: Context) {
 
     /** Tall enough for whichever state extends lowest — used for the initial, safe window size. */
     private fun windowHeightPx(layout: IslandLayout): Int {
-        val isStickToCamera = orientationState.value == Configuration.ORIENTATION_LANDSCAPE &&
-            behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA
-        if (isStickToCamera) {
-            // Stuck to the camera the island runs down the screen, so its ears grow this axis.
-            val islandLengthDp = displayWidthDp.value * (layout.collapsed.widthPercent / 100f) +
-                layout.collapsed.notchOverhangDp * 2 + stickWindowExtraDp(layout.collapsed)
-            return ((islandLengthDp + TOUCH_MARGIN_DP * 2) * density).toInt()
-        }
+        if (isStickWindow()) return currentScreenSizePx().second
         val collapsed = layout.collapsed
         val expanded = layout.expanded
         val lowestDp = maxOf(
@@ -2075,19 +2094,9 @@ class IslandOverlayController(private val context: Context) {
      * down stretch when expanded.
      */
     private fun windowHeightPx(layout: IslandLayout, expanded: Boolean): Int {
-        val isStickToCamera = isStuckToCamera(expanded)
+        // The screen's height holds both the stuck pill and the player; touches outside them fall through.
+        if (isStickWindow()) return currentScreenSizePx().second
         val dims = effectiveDims(layout, expanded)
-        if (isPlayerAtCamera(expanded)) {
-            // Centred on the camera, so the swipe-down stretch needs room at both ends.
-            val heightDp = dims.heightDp + dims.bottomEarDp + currentHeightBonusDp(true) +
-                (PULL_STRETCH_MAX_DP + WINDOW_MARGIN_DP) * 2
-            return (heightDp * density).toInt()
-        }
-        if (isStickToCamera) {
-            val islandLengthDp = displayWidthDp.value * (dims.widthPercent / 100f) +
-                dims.notchOverhangDp * 2 + stickWindowExtraDp(dims)
-            return ((islandLengthDp + TOUCH_MARGIN_DP * 2) * density).toInt()
-        }
         val bonus = currentHeightBonusDp(expanded)
         val pullHeadroom = if (expanded) PULL_STRETCH_MAX_DP else 0
         return ((dims.offsetYDp + dims.heightDp + dims.bottomEarDp + bonus + pullHeadroom + WINDOW_MARGIN_DP) * density).toInt()
@@ -2096,8 +2105,8 @@ class IslandOverlayController(private val context: Context) {
     /** Wide enough for whichever state is widest — used for the initial, safe window size. */
     private fun windowWidthPx(layout: IslandLayout): Int {
         val collapsedWidth = windowWidthPx(layout, expanded = false)
-        // Stuck to the camera the window stays a narrow band until the player actually opens.
-        if (isStuckToCamera()) return collapsedWidth
+        // Stuck to the camera both states already share one width.
+        if (isStickWindow()) return collapsedWidth
         return maxOf(collapsedWidth, windowWidthPx(layout, expanded = true))
     }
 
@@ -2108,16 +2117,15 @@ class IslandOverlayController(private val context: Context) {
      * whole screen) is what lets the notification shade be pulled from beside the pill in landscape.
      */
     private fun windowWidthPx(layout: IslandLayout, expanded: Boolean): Int {
-        val isStickToCamera = isStuckToCamera(expanded)
-        val dims = effectiveDims(layout, expanded)
-        if (isPlayerAtCamera(expanded)) {
-            val totalDp = playerSideInsetDp() + playerSideWidthDp(layout) + WINDOW_MARGIN_DP
+        if (isStickWindow()) {
+            val stuck = effectiveDims(layout, expanded = false)
+            val totalDp = maxOf(
+                (stuck.offsetYDp + stuck.heightDp + TOUCH_MARGIN_DP * 2).toFloat(),
+                playerSideInsetDp() + playerSideWidthDp(layout) + WINDOW_MARGIN_DP,
+            )
             return (totalDp * density).toInt().coerceAtMost(displayWidthPx)
         }
-        if (isStickToCamera) {
-            val totalDp = dims.offsetYDp + dims.heightDp + TOUCH_MARGIN_DP * 2
-            return (totalDp * density).toInt()
-        }
+        val dims = effectiveDims(layout, expanded)
         // The window is centred on the screen, so a pill pushed off-centre (the tiny "Mini player"
         // parked beside the camera) needs twice its offset of extra width or it is clipped.
         val islandWidthDp = displayWidthDp.value * (dims.widthPercent / 100f) +
@@ -3867,23 +3875,6 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /**
-     * Window room past both ends of the stuck pill. Taken from the worst case rather than what is up
-     * now, so the window never has to be resized as a bubble comes and goes.
-     */
-    private fun stickWindowExtraDp(dims: IslandDimensions): Float {
-        val split = dims.heightDp + SATELLITE_GAP_DP
-        val allDots = PermissionUsage(microphone = true, camera = true, location = true)
-        // The most there can be: every dot over a button, or a ringing call's two buttons.
-        val top = maxOf(
-            stickTopContentDp(dims.heightDp, allDots, buttons = 1, hasText = false),
-            stickTopContentDp(dims.heightDp, PermissionUsage(), buttons = 2, hasText = false),
-        )
-        val below = stickReach(dims, split, bubbleAbove = false, hasIcon = true, topContentDp = top)
-        val above = stickReach(dims, split, bubbleAbove = true, hasIcon = true, topContentDp = top)
-        return maxOf(below.bottomDp, below.topDp, above.bottomDp, above.topDp) * 2f
-    }
-
-    /**
      * Which edge the (rotated) landscape pill hugs. Derived from the camera cutout's real position
      * (left/right half of the landscape screen) so it tracks the actual hole, falling back to the
      * display rotation when the cutout can't be measured.
@@ -3922,11 +3913,7 @@ class IslandOverlayController(private val context: Context) {
         if (!isStuckToCamera() && !isPlayerAtCamera()) return 0
         val bounds = CutoutMetrics.displayCutoutBoundsPx(context) ?: return 0
         val (_, heightPx) = currentScreenSizePx()
-        val offset = (bounds.centerY() - heightPx / 2f).roundToInt()
-        if (!isPlayerAtCamera()) return offset
-        // A camera near a corner would push the much taller player off the screen.
-        val room = ((heightPx - windowHeightPx(layoutState.value, expanded = true)) / 2).coerceAtLeast(0)
-        return offset.coerceIn(-room, room)
+        return (bounds.centerY() - heightPx / 2f).roundToInt()
     }
 
     /**
