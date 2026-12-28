@@ -6,7 +6,6 @@ name: Sort Uploads
 # Si hay un ZIP en "0-sort-uploads", lo abre y copia su contenido al repositorio: los archivos nuevos se colocan
 #    y los que ya existen se PISAN con la versión del ZIP (se salta .github/workflows, que GitHub no deja tocar a un robot).
 #    Dentro del ZIP puede ir un ROUTES.txt (Nombre.ext = ruta/completa/Nombre.ext) y un DELETE.txt.
-# Los archivos gracie-*-lista-*.md (listas de la app) que se suban junto a los ZIP se omiten y no rompen el proceso.
 # Si hay un "0-sort-uploads/DELETE.txt" (una ruta por línea), borra esos archivos del repositorio.
 on:
   push:
@@ -49,6 +48,7 @@ jobs:
           movidos=0
           borrados=0
           pendientes=0
+          listas=0
           hubo_zip=0
           : > /tmp/informe.md
 
@@ -153,10 +153,11 @@ jobs:
             [ -f "$f" ] || continue
             name=$(basename "$f")
             case "$name" in PLACEHOLDER.md|ROUTES.txt|DELETE.txt|*.zip) continue;; esac
-            # Las listas de la app (gracie-APP-vNN-lista-descripcion.md) son notas para el chat: se omiten, no se mueven ni dan error.
+            # Las listas de trabajo (gracie-APP-vNN-lista-xxx.md) no son parte del proyecto: se borran
             case "$name" in gracie-*-lista-*.md)
-              echo "- \`$name\`: lista de la app, omitida (se queda en \`0-sort-uploads\`; bórrala a mano si ya no la quieres)." >> /tmp/informe.md
-              continue;;
+              git rm -q -f -- "$f" 2>/dev/null || rm -f -- "$f"
+              echo "- \`$name\`: lista borrada (no se coloca en el proyecto)." >> /tmp/informe.md
+              listas=$((listas+1)); continue;;
             esac
 
             dest=""
@@ -196,10 +197,12 @@ jobs:
           if [ "$pendientes" -eq 0 ] && [ -f "$ROUTES" ]; then rm "$ROUTES"; fi
 
           # También se guarda cuando solo se quitó el ZIP ya procesado, para que no se quede en 0-sort-uploads
-          if [ $((movidos+borrados)) -gt 0 ] || [ "$hubo_zip" -eq 1 ]; then
+          if [ $((movidos+borrados+listas)) -gt 0 ] || [ "$hubo_zip" -eq 1 ]; then
             # chore = no crea versión (carga de plantilla). fix = crea una pre-versión al compilar.
             if [ "$hubo_zip" -eq 1 ]; then
               MSG="chore: cargar archivos del ZIP subido"
+            elif [ $((movidos+borrados)) -eq 0 ]; then
+              MSG="chore: borrar lista subida"
             else
               MSG="fix: colocar archivos subidos y borrar los indicados"
             fi
