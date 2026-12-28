@@ -200,7 +200,8 @@ class IconResolver(private val context: Context) {
             themeColorOpacity = dynamicEventColorOpacity,
             contentIntent = signal.contentIntent,
             notificationKey = signal.key,
-            progressData = signal.progressData,
+            // A finished process leaves no closed ring behind on the pill
+            progressData = signal.progressData?.takeUnless { it.isComplete },
             packageName = packageName,
             appColor = appColor,
             badgeRing = badgeRing,
@@ -492,7 +493,9 @@ class IconResolver(private val context: Context) {
             },
         )
         // AirPods announce themselves with their own artwork instead of the generic headphones.
-        val airPods = if (type == SystemEventType.HEADPHONES_CONNECTED && isAirPodsName(payload.subtitle)) {
+        val isHeadsetEvent = type == SystemEventType.HEADPHONES_CONNECTED ||
+            type == SystemEventType.HEADPHONES_DISCONNECTED
+        val airPods = if (isHeadsetEvent && isAirPodsName(payload.deviceName ?: payload.subtitle)) {
             customGlyph(R.drawable.ic_earbuds)
         } else {
             null

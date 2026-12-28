@@ -10,8 +10,9 @@ import android.service.notification.StatusBarNotification
  *
  * A notification counts as a download when it comes from the system download providers or is posted
  * on a channel with "download" in its id (browsers and file apps name theirs `downloads` and
- * `completed_downloads`), or is a progress bar posted by a web browser, whatever its channel is
- * called. Nothing here reads anything beyond the notification's own title and flags.
+ * `completed_downloads`), or comes from a web browser and looks like one (see
+ * [BrowserDownloadSignals]), whatever its channel is called. Nothing here reads anything beyond the
+ * notification's own title, text and flags.
  */
 object DownloadNotificationParser {
 
@@ -38,9 +39,10 @@ object DownloadNotificationParser {
     /**
      * Returns the download [sbn] stands for, or null when it is not a download notification.
      * [alreadyRunning] is true for a notification already followed as a download, so the update that
-     * drops its bar still counts and ends it.
+     * drops its bar still counts and ends it. [isBrowser] says the system knows the poster as a web
+     * browser; the best known ones count even without it.
      */
-    fun parse(sbn: StatusBarNotification, alreadyRunning: Boolean = false): Download? {
+    fun parse(sbn: StatusBarNotification, alreadyRunning: Boolean = false, isBrowser: Boolean = false): Download? {
         val notification = sbn.notification ?: return null
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
 
@@ -54,7 +56,16 @@ object DownloadNotificationParser {
         val isDownload = alreadyRunning ||
             sbn.packageName in DOWNLOAD_PACKAGES ||
             "download" in channel || "descarga" in channel ||
-            (sbn.packageName in BROWSER_PACKAGES && (indeterminate || max > 0))
+            (
+                (isBrowser || sbn.packageName in BROWSER_PACKAGES) &&
+                    BrowserDownloadSignals.isDownload(
+                        hasBar = indeterminate || max > 0,
+                        ongoing = ongoing,
+                        isMedia = extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true,
+                        title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+                        text = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                    )
+                )
         if (!isDownload) return null
 
         // Still running: marked ongoing, or carrying a bar that has not reached its end. A finished

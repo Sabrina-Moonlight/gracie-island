@@ -37,6 +37,7 @@ import com.ekoehler.expressivecutout.data.BehaviourSettings
 import com.ekoehler.expressivecutout.data.EventPreferences
 import com.ekoehler.expressivecutout.R
 import com.ekoehler.expressivecutout.events.CallNotificationParser
+import com.ekoehler.expressivecutout.events.BrowserApps
 import com.ekoehler.expressivecutout.events.DownloadNotificationParser
 import com.ekoehler.expressivecutout.events.DownloadTracker
 import com.ekoehler.expressivecutout.events.TimerNotificationParser
@@ -138,6 +139,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
      * off, download notifications are left alone and surface like any other. Main-thread only.
      */
     private var downloadEventsEnabled = true
+    private val browserApps by lazy { BrowserApps(packageManager) }
 
     /**
      * The last state seen for each live download notification, so a download announces its start
@@ -834,6 +836,7 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         val download = DownloadNotificationParser.parse(
             sbn,
             alreadyRunning = downloadStates[sbn.key] == DownloadNotificationParser.State.IN_PROGRESS,
+            isBrowser = browserApps.isBrowser(sbn.packageName),
         ) ?: return false
 
         val previous = downloadStates.put(sbn.key, download.state)
@@ -877,13 +880,19 @@ class CutoutNotificationListenerService : NotificationListenerService() {
         if (downloadResumeJob?.isActive == true) return
         val summary = downloads.summary() ?: return
         if (summary == shownDownload) return
+        val jumpedToDone = downloads.jumpedToDone(shownDownload, summary)
         shownDownload = summary
 
         val name = summary.fileName
             ?: summary.count.takeIf { it > 1 }?.let { resources.getQuantityString(R.plurals.downloads_running, it, it) }
         val progress = summary.percent?.let { ProgressData(max = 100, current = it, title = name) }
             ?: ProgressData(isIndeterminate = true, title = name)
-        emitDownloadEvent(SystemEventType.DOWNLOAD_STARTED, summary.packageName, name, progress)
+        emitDownloadEvent(
+            SystemEventType.DOWNLOAD_STARTED,
+            summary.packageName,
+            name,
+            progress.takeUnless { jumpedToDone },
+        )
     }
 
     /** Brings the pill back to the downloads still running once "Download complete" has had its turn. */

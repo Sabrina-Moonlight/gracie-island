@@ -24,4 +24,15 @@ class DownloadTrackerTest {
         tracker.remove("a")
         assertNull(tracker.summary())
     }
+
+    @Test
+    fun noRingLeftAfterLoadingJumpsToDone() {
+        val tracker = DownloadTracker()
+        fun at(percent: Int?) = DownloadTracker.Summary(1, "browser", "a.zip", percent)
+        assertEquals(true, tracker.jumpedToDone(at(null), at(100)))
+        assertEquals(true, tracker.jumpedToDone(at(0), at(100)))
+        assertEquals(false, tracker.jumpedToDone(at(60), at(100)))
+        assertEquals(false, tracker.jumpedToDone(at(null), at(40)))
+        assertEquals(false, tracker.jumpedToDone(null, at(100)))
+    }
 }

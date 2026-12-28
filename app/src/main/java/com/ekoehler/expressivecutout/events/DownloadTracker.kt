@@ -24,6 +24,13 @@ class DownloadTracker {
 
     fun clear() = active.clear()
 
+    /**
+     * True when the pill went from the loading ring ([previous] with no percentage, or still at zero)
+     * straight to done: no full ring should be left on it then.
+     */
+    fun jumpedToDone(previous: Summary?, now: Summary): Boolean =
+        previous != null && (previous.percent ?: 0) == 0 && now.percent == 100
+
     /** The running downloads as one, or null when there are none. */
     fun summary(): Summary? {
         val first = active.values.firstOrNull() ?: return null

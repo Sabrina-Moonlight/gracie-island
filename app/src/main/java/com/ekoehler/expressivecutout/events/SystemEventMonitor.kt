@@ -31,6 +31,7 @@ import com.ekoehler.expressivecutout.core.DeviceLockBus
 import com.ekoehler.expressivecutout.core.IslandEventBus
 import com.ekoehler.expressivecutout.core.SystemEventPayload
 import com.ekoehler.expressivecutout.core.SystemEventType
+import com.ekoehler.expressivecutout.overlay.isAirPodsName
 import com.ekoehler.expressivecutout.system.CellSignalMonitor
 import com.ekoehler.expressivecutout.system.HotspotClients
 import com.ekoehler.expressivecutout.system.LocalizedStrings
@@ -337,13 +338,17 @@ class SystemEventMonitor(
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (removedDevices.any { it.isHeadphone }) {
+            val removed = removedDevices.filter { it.isHeadphone }
+            if (removed.isNotEmpty()) {
+                // The name picks the icon (AirPods have their own)
+                val names = removed.mapNotNull { it.productName?.toString()?.takeIf(String::isNotBlank) }
                 emit(
                     SystemEventPayload(
                         type = SystemEventType.HEADPHONES_DISCONNECTED,
                         title = strings.get(R.string.event_headphones_disconnected),
                         subtitle = strings.get(R.string.event_subtitle_speaker),
                         actionIntentAction = Settings.ACTION_SOUND_SETTINGS,
+                        deviceName = names.firstOrNull(::isAirPodsName) ?: names.firstOrNull(),
                     ),
                 )
             }

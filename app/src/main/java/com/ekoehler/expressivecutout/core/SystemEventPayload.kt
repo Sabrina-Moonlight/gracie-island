@@ -21,4 +21,6 @@ data class SystemEventPayload(
     val progress: ProgressData? = null,
     /** The app behind the event (a download's), so the island can wear its icon colour. */
     val sourcePackage: String? = null,
+    /** The headset's own name, when [subtitle] says something else (a disconnection says "Speaker"). */
+    val deviceName: String? = null,
 )
