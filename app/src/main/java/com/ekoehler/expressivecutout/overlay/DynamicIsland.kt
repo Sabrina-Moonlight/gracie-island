@@ -3015,7 +3015,13 @@ private fun CollapsedContent(
         }
         // A download's ring sits on the trailing edge, opposite its icon.
         event.progressData?.takeIf { !isStickToCamera }?.let { progress ->
-            val barColor = if (event.singleColor) event.primaryColor() else progressBarColor
+            // Prefer the user's progress-bar colour; otherwise the event/app colour so the
+            // loading ring matches the badge ring (app colour) instead of the theme primary.
+            val barColor = if (event.singleColor) {
+                event.primaryColor()
+            } else {
+                progressBarColor ?: event.primaryColor()
+            }
             val (color, trackColor) = progressColors(barColor)
             CollapsedProgressRing(
                 progress = progress,
@@ -3927,8 +3933,14 @@ private fun ExpandedContent(
 
                     val (progressBarColor, progressTrackColor) =
                         progressColors(
-                            if (event.singleColor) eventColor
-                            else appearance.progressBarColor?.resolve(eventColor, eventColor),
+                            if (event.singleColor) {
+                                eventColor
+                            } else {
+                                // Same fallback as the collapsed ring: app/event colour when
+                                // the user has not picked a progress-bar colour.
+                                appearance.progressBarColor?.resolve(eventColor, eventColor)
+                                    ?: eventColor
+                            },
                         )
                     var lastProgressData by remember { mutableStateOf(progressData) }
                     if (progressData != null) lastProgressData = progressData
