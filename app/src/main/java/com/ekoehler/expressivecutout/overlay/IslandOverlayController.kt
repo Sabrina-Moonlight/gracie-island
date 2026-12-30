@@ -299,6 +299,15 @@ class IslandOverlayController(private val context: Context) {
     private val appearanceState = MutableStateFlow(AppearanceSettings())
 
     /**
+     * Aggregated preference snapshot. Updated whenever a mirrored field changes so future
+     * call sites can read one object instead of a dozen maps. Phase 1: dual-write only.
+     */
+    private val runtimeConfig = MutableStateFlow(IslandRuntimeConfig())
+
+    /** Expand control counters + forced flag, kept in sync with the legacy flows/vars. */
+    private val expandState = MutableStateFlow(IslandExpandState())
+
+    /**
      * Whether the permission dots are switched on, and which end of the pill they sit on. *What* to
      * draw comes from [PermissionUsageMonitor] instead; the enabled flag is mirrored separately so
      * the island can keep the (empty) dot row mounted and let each dot animate itself.
@@ -351,6 +360,7 @@ class IslandOverlayController(private val context: Context) {
         get() = expandedState.value
         set(value) {
             expandedState.value = value
+            publishExpandState()
         }
     /**
      * True while a media session is actively playing; keeps the music cutout pinned up (no
@@ -448,6 +458,9 @@ class IslandOverlayController(private val context: Context) {
     private var overlayHidden = false
     private var savedEventBeforeHide: IslandEvent? = null
 
+    /** Guards against double [start] from the accessibility service reconnect path. */
+    private var started = false
+
     /**
      * Re-evaluate lock visibility whenever the screen or lock state changes. All are protected
      * system broadcasts.
@@ -461,6 +474,8 @@ class IslandOverlayController(private val context: Context) {
      * collector per preference group. Mirrored by [stop].
      */
     fun start() {
+        if (started) return
+        started = true
         lifecycleOwner.onCreate()
         addOverlay()
         registerLockReceiver()
@@ -502,22 +517,29 @@ class IslandOverlayController(private val context: Context) {
      * the system would otherwise keep holding on the island's behalf.
      */
     fun stop() {
+        // Cancel timed work first so nothing fires after the window is gone.
         satelliteDismissJob?.cancel()
+        satelliteDismissJob = null
+        dismissJob?.cancel()
+        dismissJob = null
+        windowResizeJob?.cancel()
+        windowResizeJob = null
+        // Nothing is left to widen the cutout, so hand the status bar back rather than leaving it
+        // blank for as long as the service stays off.
+        cutoutWidthJob?.cancel()
+        cutoutWidthJob = null
         // The island is going away with a pill still up, so nothing is left to mirror the
         // notification it was standing in for — hand it back to the panel before the collector that
         // would normally notice dies with the scope.
         mirroredKey?.let { CutoutNotificationListenerService.release(it) }
-        dismissJob?.cancel()
-        windowResizeJob?.cancel()
-        // Nothing is left to widen the cutout, so hand the status bar back rather than leaving it
-        // blank for as long as the service stays off.
-        cutoutWidthJob?.cancel()
+        mirroredKey = null
         CutoutWidthBus.update(kind = null, grownForDots = false, grownForStatusDot = false)
         runCatching { context.unregisterReceiver(lockReceiver) }
         runCatching { displayManager?.unregisterDisplayListener(displayListener) }
         removeOverlay()
         lifecycleOwner.onDestroy()
         HotspotClients.stop()
+        started = false
         scope.cancel()
     }
 
@@ -546,9 +568,10 @@ class IslandOverlayController(private val context: Context) {
         val isKeyguardLocked = keyguardManager?.isKeyguardLocked == true
         val isDeviceLockedActual = keyguardManager?.isDeviceLocked == true
         isDeviceLocked = isDeviceLockedActual
-        val shouldHideLock = behaviourState.value.hideOnLockscreen && isKeyguardLocked
-        val isLandscapeHidden = behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.HIDDEN ||
-            behaviourState.value.hideInLandscape
+        val cfg = runtimeConfig.value
+        val shouldHideLock = cfg.behaviour.hideOnLockscreen && isKeyguardLocked
+        val isLandscapeHidden = cfg.behaviour.horizontalCutoutMode == HorizontalCutoutMode.HIDDEN ||
+            cfg.behaviour.hideInLandscape
         val shouldHideLandscape = isLandscapeHidden &&
             currentOrientation == Configuration.ORIENTATION_LANDSCAPE
         val shouldHide = shouldHideLock || shouldHideLandscape
@@ -584,23 +607,11 @@ class IslandOverlayController(private val context: Context) {
     }
 
     private fun showLockedEvent() {
-        if (!behaviourState.value.cutoutEnabled || eventEnabled[SystemEventType.DEVICE_LOCKED] == false) return
+        val cfg = runtimeConfig.value
+        if (!cfg.behaviour.cutoutEnabled || cfg.eventEnabled[SystemEventType.DEVICE_LOCKED] == false) return
         val lockedSignal = CutoutSignal.System(SystemEventType.DEVICE_LOCKED)
-        val resolved = resolver.resolve(
-            signal = lockedSignal,
-            customIcons = customIcons,
-            musicSettings = musicSettings,
-            phoneSettings = phoneSettings,
-            timerSettings = timerSettings,
-            dynamicEventColor = eventDynamicColor,
-            dynamicEventColorRole = eventDynamicColorRole,
-            dynamicEventColorOpacity = eventDynamicColorOpacity,
-            animatedIconEnabled = eventAnimatedIcons,
-            animatedIconLoop = eventAnimatedIconLoops,
-            eventColorOverrides = eventColors,
-            hotspot = hotspotCard,
-            appearance = appearanceState.value,
-        ).copy(initiallyExpanded = false, normalOnly = false)
+        val resolved = resolveFromConfig(lockedSignal)
+            .copy(initiallyExpanded = false, normalOnly = false)
         isDeviceLocked = true
         lastLockEvent = resolved
         currentEvent.value = resolved
@@ -615,49 +626,83 @@ class IslandOverlayController(private val context: Context) {
      * state ends.
      */
     private fun restoreActiveState() {
-        when {
-            previewPinned -> {
+        // Drop stale live-tile snapshots before asking the arbiter: a call/music/timer that already
+        // ended must not come back after lock or hide.
+        if (!callActive || OnCallBus.state.value == null) {
+            lastCallEvent = null
+        }
+        if (!musicPlaying || NowPlayingBus.state.value == null) {
+            lastMusicEvent = null
+        }
+        if (!timerActive || RunningTimerBus.state.value == null) {
+            lastTimerEvent = null
+        }
+        val decision = IslandEventArbiter.decideRestore(
+            IslandEventArbiter.RestoreInput(
+                previewPinned = previewPinned,
+                previewExpanded = previewExpanded,
+                previewEvent = previewEvent,
+                callActive = callActive && lastCallEvent != null,
+                lastCallEvent = lastCallEvent,
+                musicPlaying = musicPlaying && lastMusicEvent != null && !playerAppHidden,
+                lastMusicEvent = lastMusicEvent,
+                playerAppHidden = playerAppHidden,
+                musicDocks = musicDocks(),
+                timerActive = timerActive && lastTimerEvent != null,
+                lastTimerEvent = lastTimerEvent,
+                isDeviceLocked = isDeviceLocked,
+                lastLockEvent = lastLockEvent,
+                persistentEvent = persistentEvent,
+                persistentType = persistentType,
+                savedEventBeforeHide = savedEventBeforeHide,
+            ),
+        )
+        when (decision) {
+            is IslandEventArbiter.RestoreDecision.Preview -> {
                 dismissJob?.cancel()
-                forcedExpanded.value = previewExpanded
-                expanded = previewExpanded
-                currentEvent.value = previewEvent
+                setForcedExpanded(decision.expanded)
+                expanded = decision.expanded
+                currentEvent.value = decision.event
                 setTouchable(false)
             }
-            callActive && lastCallEvent != null -> {
+            is IslandEventArbiter.RestoreDecision.Call -> {
                 dismissJob?.cancel()
                 expanded = false
-                currentEvent.value = lastCallEvent
+                currentEvent.value = decision.event
             }
-            musicPlaying && lastMusicEvent != null && !playerAppHidden && !musicDocks() -> {
+            is IslandEventArbiter.RestoreDecision.Music -> {
                 dismissJob?.cancel()
-                currentEvent.value = lastMusicEvent
+                currentEvent.value = decision.event
             }
-            timerActive && lastTimerEvent != null -> {
+            is IslandEventArbiter.RestoreDecision.Timer -> {
                 dismissJob?.cancel()
-                currentEvent.value = lastTimerEvent
+                currentEvent.value = decision.event
             }
-            isDeviceLocked && lastLockEvent != null -> {
-                dismissJob?.cancel()
-                expanded = false
-                currentEvent.value = lastLockEvent
-            }
-            persistentEvent != null -> {
+            is IslandEventArbiter.RestoreDecision.LockPinned -> {
                 dismissJob?.cancel()
                 expanded = false
-                currentSystemEventType = persistentType
-                currentEvent.value = persistentEvent
+                currentEvent.value = decision.event
             }
-            isDeviceLocked -> {
+            is IslandEventArbiter.RestoreDecision.Persistent -> {
+                dismissJob?.cancel()
+                expanded = false
+                currentSystemEventType = decision.type
+                currentEvent.value = decision.event
+            }
+            IslandEventArbiter.RestoreDecision.ShowDefaultLocked -> {
                 showLockedEvent()
             }
-            savedEventBeforeHide != null -> {
+            is IslandEventArbiter.RestoreDecision.Interrupted -> {
+                // One-shot system/notification pill: only restore if we still have a snapshot.
+                val event = decision.event
                 dismissJob?.cancel()
-                expanded = savedEventBeforeHide?.initiallyExpanded ?: false
-                currentEvent.value = savedEventBeforeHide
+                expanded = decision.expanded
+                currentEvent.value = event
                 savedEventBeforeHide = null
                 syncWindowSize()
                 scheduleDismiss()
             }
+            IslandEventArbiter.RestoreDecision.None -> Unit
         }
         syncMusicDock()
     }
@@ -723,7 +768,7 @@ class IslandOverlayController(private val context: Context) {
     /** Whether the shown event may not open in the current landscape mode. */
     private fun isNoExpandLandscape(): Boolean {
         if (currentOrientation != Configuration.ORIENTATION_LANDSCAPE) return false
-        return when (behaviourState.value.horizontalCutoutMode) {
+        return when (runtimeConfig.value.behaviour.horizontalCutoutMode) {
             HorizontalCutoutMode.NORMAL_ONLY -> true
             HorizontalCutoutMode.STICK_TO_CAMERA -> currentEvent.value?.media == null
             else -> false
@@ -798,14 +843,21 @@ class IslandOverlayController(private val context: Context) {
 
     /** Re-read the screen width, the camera position and the camera side from the live display. */
     private fun refreshGeometry() {
-        displayWidthPx = computeDisplayWidthPx()
-        displayWidthDp.value = (displayWidthPx / density).toInt()
-        displayWidthExactDp.value = displayWidthPx / density
-        cameraRightEdgeDp.value = measureCameraRightEdgeDp()
-        cameraLeftEdgeDp.value = measureCameraLeftEdgeDp()
-        cameraHalfHeightDp.value = measureCameraHalfHeightDp()
-        cameraOnRightState.value =
+        val widthPx = computeDisplayWidthPx()
+        displayWidthPx = widthPx
+        val widthDp = (widthPx / density).toInt()
+        if (displayWidthDp.value != widthDp) displayWidthDp.value = widthDp
+        val widthExact = widthPx / density
+        if (displayWidthExactDp.value != widthExact) displayWidthExactDp.value = widthExact
+        val right = measureCameraRightEdgeDp()
+        if (cameraRightEdgeDp.value != right) cameraRightEdgeDp.value = right
+        val left = measureCameraLeftEdgeDp()
+        if (cameraLeftEdgeDp.value != left) cameraLeftEdgeDp.value = left
+        val half = measureCameraHalfHeightDp()
+        if (cameraHalfHeightDp.value != half) cameraHalfHeightDp.value = half
+        val onRight =
             (getLandscapeCameraGravity() and Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT
+        if (cameraOnRightState.value != onRight) cameraOnRightState.value = onRight
     }
 
     /** Rotation, size and camera cutout as the display reports them right now. */
@@ -871,7 +923,7 @@ class IslandOverlayController(private val context: Context) {
         // A landscape mode without a bubble gives playing music back to the pill.
         if (isLandscapeSplitSuppressed()) {
             clearSatellite()
-            if (!overlayHidden && behaviourState.value.splitIslandEnabled) restoreMusicToPill()
+            if (!overlayHidden && runtimeConfig.value.behaviour.splitIslandEnabled) restoreMusicToPill()
         }
         syncMusicDock()
         // Right after a rotation Android can still hand out the previous display's cutout and size, which
@@ -1064,7 +1116,7 @@ class IslandOverlayController(private val context: Context) {
     private fun syncTouchable() {
         setTouchable(
             !previewPinned && (currentEvent.value != null || satelliteEvent.value != null ||
-                (behaviourState.value.emptyPillActive)),
+                (runtimeConfig.value.behaviour.emptyPillActive)),
         )
     }
 
@@ -1078,9 +1130,87 @@ class IslandOverlayController(private val context: Context) {
         insetsListener = null
     }
 
+    /** Copies every mirrored preference into [runtimeConfig]. Call after changing any of them. */
+    private fun publishRuntimeConfig() {
+        runtimeConfig.value = IslandRuntimeConfig(
+            layout = layoutState.value,
+            behaviour = behaviourState.value,
+            appearance = appearanceState.value,
+            emptyPillInfo = emptyInfoState.value,
+            permissionDotEnabled = permissionDotEnabledState.value,
+            permissionDotPosition = permissionDotPositionState.value,
+            permissionDotColors = permissionDotColorsState.value,
+            permissionDotVertical = permissionDotVerticalState.value,
+            customIcons = customIcons,
+            eventEnabled = eventEnabled,
+            eventDurations = eventDurations,
+            eventPersistent = eventPersistent,
+            eventAnimatedIcons = eventAnimatedIcons,
+            eventAnimatedIconLoops = eventAnimatedIconLoops,
+            eventColors = eventColors,
+            eventDynamicColor = eventDynamicColor,
+            eventDynamicColorRole = eventDynamicColorRole,
+            eventDynamicColorOpacity = eventDynamicColorOpacity,
+            tileEnabled = tileEnabled,
+            disabledApps = disabledApps,
+            normalOnlyApps = normalOnlyApps,
+            music = musicSettings,
+            phone = phoneSettings,
+            timer = timerSettings,
+            hotspot = hotspotCard,
+        )
+    }
+
+    private fun publishExpandState() {
+        expandState.value = IslandExpandState(
+            forced = forcedExpanded.value,
+            expanded = expandedState.value,
+            collapseEpoch = collapseTrigger.value,
+            openEpoch = openRequest.value,
+        )
+    }
+
+    private fun setForcedExpanded(value: Boolean?) {
+        forcedExpanded.value = value
+        publishExpandState()
+    }
+
+    private fun bumpCollapseEpoch() {
+        collapseTrigger.value = System.currentTimeMillis()
+        publishExpandState()
+    }
+
+    private fun bumpOpenEpoch() {
+        openRequest.value++
+        publishExpandState()
+    }
+
+    /** Resolves [signal] using the current [runtimeConfig] snapshot (phase 2 read path). */
+    private fun resolveFromConfig(signal: CutoutSignal) =
+        runtimeConfig.value.let { cfg ->
+            resolver.resolve(
+                signal = signal,
+                customIcons = cfg.customIcons,
+                musicSettings = cfg.music,
+                phoneSettings = cfg.phone,
+                timerSettings = cfg.timer,
+                dynamicEventColor = cfg.eventDynamicColor,
+                dynamicEventColorRole = cfg.eventDynamicColorRole,
+                dynamicEventColorOpacity = cfg.eventDynamicColorOpacity,
+                animatedIconEnabled = cfg.eventAnimatedIcons,
+                animatedIconLoop = cfg.eventAnimatedIconLoops,
+                eventColorOverrides = cfg.eventColors,
+                hotspot = cfg.hotspot,
+                appearance = cfg.appearance,
+            )
+        }
+
     /** Mirrors the user's per-event icon overrides into [customIcons]. */
     private fun observeIconPreferences() = scope.launch {
-        iconPreferences.customIcons.collect { customIcons = it }
+        iconPreferences.customIcons.collect {
+            customIcons = it
+            publishRuntimeConfig()
+        }
     }
 
     /**
@@ -1091,16 +1221,19 @@ class IslandOverlayController(private val context: Context) {
         behaviourPreferences.settings.collect {
             val previousMode = behaviourState.value.horizontalCutoutMode
             behaviourState.value = it
+            publishRuntimeConfig()
             // Music is handled by the dock; anything else parked has nowhere to go without a bubble.
             if (isLandscapeSplitSuppressed() && satelliteEvent.value?.media == null) clearSatellite()
             syncMusicDock()
             if (it.horizontalCutoutMode != previousMode && !previewPinned) {
                 // The new mode decides whether the island may expand, so drop whatever the old one left.
-                forcedExpanded.value = when (it.horizontalCutoutMode) {
-                    HorizontalCutoutMode.NORMAL_ONLY, HorizontalCutoutMode.STICK_TO_CAMERA ->
-                        if (currentOrientation == Configuration.ORIENTATION_LANDSCAPE) false else null
-                    else -> null
-                }
+                setForcedExpanded(
+                    when (it.horizontalCutoutMode) {
+                        HorizontalCutoutMode.NORMAL_ONLY, HorizontalCutoutMode.STICK_TO_CAMERA ->
+                            if (currentOrientation == Configuration.ORIENTATION_LANDSCAPE) false else null
+                        else -> null
+                    },
+                )
                 syncWindowSize()
             }
             // Toggling "hide on lockscreen" (or first load while already locked) must take effect now.
@@ -1115,6 +1248,7 @@ class IslandOverlayController(private val context: Context) {
     private fun observeAppearance() = scope.launch {
         appearancePreferences.settings.collect {
             appearanceState.value = it
+            publishRuntimeConfig()
             // The action-button height feeds the expanded window's extra room; keep them in step.
             syncWindowSize()
         }
@@ -1122,12 +1256,18 @@ class IslandOverlayController(private val context: Context) {
 
     /** Mirrors the per-event enabled switches into [eventEnabled]. */
     private fun observeEventPreferences() = scope.launch {
-        eventPreferences.enabled.collect { eventEnabled = it }
+        eventPreferences.enabled.collect {
+            eventEnabled = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors the per-event duration overrides into [eventDurations]. */
     private fun observeEventDurations() = scope.launch {
-        eventPreferences.durations.collect { eventDurations = it }
+        eventPreferences.durations.collect {
+            eventDurations = it
+            publishRuntimeConfig()
+        }
     }
 
     /**
@@ -1137,6 +1277,7 @@ class IslandOverlayController(private val context: Context) {
     private fun observeEventPersistent() = scope.launch {
         eventPreferences.persistent.collect {
             eventPersistent = it
+            publishRuntimeConfig()
             releasePersistentIfSwitchedOff()
         }
     }
@@ -1151,7 +1292,7 @@ class IslandOverlayController(private val context: Context) {
         // Headphone battery stays up only while it is low.
         SystemEventType.HEADPHONE_BATTERY -> headphonesLow
         SystemEventType.DEVICE_LOCKED -> false
-        else -> eventPersistent[type] == true
+        else -> runtimeConfig.value.eventPersistent[type] == true
     }
 
     /** Whether [event] is one of the Downloads system events (started / complete). */
@@ -1197,8 +1338,18 @@ class IslandOverlayController(private val context: Context) {
      * read together.
      */
     private fun observeEventAnimatedIcons() {
-        scope.launch { eventPreferences.animatedIcons.collect { eventAnimatedIcons = it } }
-        scope.launch { eventPreferences.animatedIconLoops.collect { eventAnimatedIconLoops = it } }
+        scope.launch {
+            eventPreferences.animatedIcons.collect {
+                eventAnimatedIcons = it
+                publishRuntimeConfig()
+            }
+        }
+        scope.launch {
+            eventPreferences.animatedIconLoops.collect {
+                eventAnimatedIconLoops = it
+                publishRuntimeConfig()
+            }
+        }
     }
 
     /** Stops the hotspot through Shizuku, off the main thread because it is a blocking binder call. */
@@ -1221,33 +1372,49 @@ class IslandOverlayController(private val context: Context) {
         ) { enabled, style, color ->
             HotspotClients.setEnabled(enabled)
             HotspotCard(style.takeIf { enabled }, color)
-        }.collect { hotspotCard = it }
+        }.collect {
+            hotspotCard = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors the per-event colour overrides into [eventColors]. */
     private fun observeEventColors() = scope.launch {
-        eventPreferences.colors.collect { eventColors = it }
+        eventPreferences.colors.collect {
+            eventColors = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors whether events take their colour from Material You into [eventDynamicColor]. */
     private fun observeEventDynamicColor() = scope.launch {
-        eventPreferences.dynamicColor.collect { eventDynamicColor = it }
+        eventPreferences.dynamicColor.collect {
+            eventDynamicColor = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors which Material You role events use into [eventDynamicColorRole]. */
     private fun observeEventDynamicColorRole() = scope.launch {
-        eventPreferences.dynamicColorRole.collect { eventDynamicColorRole = it }
+        eventPreferences.dynamicColorRole.collect {
+            eventDynamicColorRole = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors the Material You colour opacity into [eventDynamicColorOpacity]. */
     private fun observeEventDynamicColorOpacity() = scope.launch {
-        eventPreferences.dynamicColorOpacity.collect { eventDynamicColorOpacity = it }
+        eventPreferences.dynamicColorOpacity.collect {
+            eventDynamicColorOpacity = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors which dynamic tiles are enabled into [tileEnabled]. */
     private fun observeTilePreferences() = scope.launch {
         dynamicTilePreferences.enabled.collect {
             tileEnabled = it
+            publishRuntimeConfig()
             syncMusicDock()
         }
     }
@@ -1257,8 +1424,18 @@ class IslandOverlayController(private val context: Context) {
      * collapsed cutout.
      */
     private fun observeAppPreferences() {
-        scope.launch { appPreferences.disabledPackages.collect { disabledApps = it } }
-        scope.launch { appPreferences.normalOnlyPackages.collect { normalOnlyApps = it } }
+        scope.launch {
+            appPreferences.disabledPackages.collect {
+                disabledApps = it
+                publishRuntimeConfig()
+            }
+        }
+        scope.launch {
+            appPreferences.normalOnlyPackages.collect {
+                normalOnlyApps = it
+                publishRuntimeConfig()
+            }
+        }
     }
 
     /** Mirrors the permission-dot switch, its placement and each dot's colour into their states. */
@@ -1294,6 +1471,7 @@ class IslandOverlayController(private val context: Context) {
         scope.launch {
             emptyPillInfoPreferences.settings.collect {
                 emptyInfoState.value = it
+                publishRuntimeConfig()
                 syncWindowSize()
             }
         }
@@ -1378,10 +1556,30 @@ class IslandOverlayController(private val context: Context) {
     }
 
     private fun observePermissionDotSettings() {
-        scope.launch { permissionDotPreferences.enabled.collect { permissionDotEnabledState.value = it } }
-        scope.launch { permissionDotPreferences.position.collect { permissionDotPositionState.value = it } }
-        scope.launch { permissionDotPreferences.colors.collect { permissionDotColorsState.value = it } }
-        scope.launch { permissionDotPreferences.vertical.collect { permissionDotVerticalState.value = it } }
+        scope.launch {
+            permissionDotPreferences.enabled.collect {
+                permissionDotEnabledState.value = it
+                publishRuntimeConfig()
+            }
+        }
+        scope.launch {
+            permissionDotPreferences.position.collect {
+                permissionDotPositionState.value = it
+                publishRuntimeConfig()
+            }
+        }
+        scope.launch {
+            permissionDotPreferences.colors.collect {
+                permissionDotColorsState.value = it
+                publishRuntimeConfig()
+            }
+        }
+        scope.launch {
+            permissionDotPreferences.vertical.collect {
+                permissionDotVerticalState.value = it
+                publishRuntimeConfig()
+            }
+        }
         // A dot lighting up or going out changes how wide the pill is drawn, so the window has to
         // follow — the geometry flows above do the same by way of their own observers.
         scope.launch {
@@ -1399,6 +1597,7 @@ class IslandOverlayController(private val context: Context) {
     private fun observeMusicSettings() = scope.launch {
         musicTilePreferences.settings.collect {
             musicSettings = it
+            publishRuntimeConfig()
             refreshMusicEvent()
             // Toggling "Visible in player app" should take effect immediately, even mid-playback.
             applyPlayerAppVisibility()
@@ -1418,21 +1617,7 @@ class IslandOverlayController(private val context: Context) {
             artist = nowPlaying.artist,
             contentIntent = previous.contentIntent,
         )
-        val refreshed = resolver.resolve(
-            signal = signal,
-            customIcons = customIcons,
-            musicSettings = musicSettings,
-            phoneSettings = phoneSettings,
-            timerSettings = timerSettings,
-            dynamicEventColor = eventDynamicColor,
-            dynamicEventColorRole = eventDynamicColorRole,
-            dynamicEventColorOpacity = eventDynamicColorOpacity,
-            animatedIconEnabled = eventAnimatedIcons,
-            animatedIconLoop = eventAnimatedIconLoops,
-            eventColorOverrides = eventColors,
-            hotspot = hotspotCard,
-            appearance = appearanceState.value,
-        ).copy(
+        val refreshed = resolveFromConfig(signal).copy(
             initiallyExpanded = previous.initiallyExpanded,
             normalOnly = previous.normalOnly,
         )
@@ -1445,12 +1630,18 @@ class IslandOverlayController(private val context: Context) {
 
     /** Mirrors the phone tile settings into [phoneSettings]. */
     private fun observePhoneSettings() = scope.launch {
-        phoneTilePreferences.settings.collect { phoneSettings = it }
+        phoneTilePreferences.settings.collect {
+            phoneSettings = it
+            publishRuntimeConfig()
+        }
     }
 
     /** Mirrors the timer tile settings into [timerSettings]. */
     private fun observeTimerSettings() = scope.launch {
-        timerTilePreferences.settings.collect { timerSettings = it }
+        timerTilePreferences.settings.collect {
+            timerSettings = it
+            publishRuntimeConfig()
+        }
     }
 
     /**
@@ -1514,7 +1705,7 @@ class IslandOverlayController(private val context: Context) {
             phoneAppHidden = true
             if (currentEvent.value?.call != null) {
                 dismissJob?.cancel()
-                forcedExpanded.value = null
+                setForcedExpanded(null)
                 expanded = false
                 currentEvent.value = null
                 syncWindowSize()
@@ -1524,7 +1715,7 @@ class IslandOverlayController(private val context: Context) {
             phoneAppHidden = false
             if (currentEvent.value == null) {
                 callPillToReturnTo()?.let { pill ->
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     expanded = false
                     currentEvent.value = pill
                     syncWindowSize()
@@ -1544,7 +1735,7 @@ class IslandOverlayController(private val context: Context) {
      * playing, and the playing app is the one on screen.
      */
     private fun shouldHideForPlayerApp(): Boolean =
-        !musicSettings.visibleInPlayerApp && musicPlaying && musicPlayerInForeground()
+        !runtimeConfig.value.music.visibleInPlayerApp && musicPlaying && musicPlayerInForeground()
 
     /**
      * Enforce "Visible in player app": while the playing app is in the foreground and the option is
@@ -1560,7 +1751,7 @@ class IslandOverlayController(private val context: Context) {
             if (satelliteEvent.value?.media != null) clearSatellite()
             if (currentEvent.value?.media != null) {
                 dismissJob?.cancel()
-                forcedExpanded.value = null
+                setForcedExpanded(null)
                 expanded = false
                 currentEvent.value = null
                 syncWindowSize()
@@ -1572,7 +1763,7 @@ class IslandOverlayController(private val context: Context) {
                 syncMusicDock()
             } else if (currentEvent.value == null) {
                 musicPillToReturnTo()?.let { pill ->
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     expanded = false
                     currentEvent.value = pill
                     syncWindowSize()
@@ -1671,6 +1862,7 @@ class IslandOverlayController(private val context: Context) {
     private fun observeLayout() = scope.launch {
         layoutPreferences.layout.collect { layout ->
             layoutState.value = layout.rendered()
+            publishRuntimeConfig()
             syncMusicDock()
             syncWindowSize()
         }
@@ -1788,7 +1980,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun currentCutoutKind(): CutoutKind? {
         val shown = currentEvent.value != null || satelliteEvent.value != null ||
-            (behaviourState.value.emptyPillActive)
+            (runtimeConfig.value.behaviour.emptyPillActive)
         return when {
             !shown -> null
             expanded -> CutoutKind.EXPANDED
@@ -2475,7 +2667,7 @@ class IslandOverlayController(private val context: Context) {
      * never be demoted, and the same notification must never occupy both slots.
      */
     private fun satelliteAllowed(displaced: IslandEvent, incoming: IslandEvent): Boolean {
-        if (!behaviourState.value.splitIslandEnabled) return false
+        if (!runtimeConfig.value.behaviour.splitIslandEnabled) return false
         // A download never takes the bubble: it would sit there as a second, stray download icon.
         if (isDownloadEvent(displaced)) return false
         // A notch is one shape cut out of the screen edge; a second bubble floating beside it reads
@@ -2576,10 +2768,12 @@ class IslandOverlayController(private val context: Context) {
             !shouldHideForPlayerApp()
 
     /** The settings and geometry half of [musicDocks]: whether a bubble can hold music at all. */
-    private fun musicSplitAvailable(): Boolean =
-        behaviourState.value.cutoutEnabled && behaviourState.value.splitIslandEnabled &&
-            tileEnabled[DynamicTile.MUSIC] != false && !layoutState.value.collapsed.isNotch &&
+    private fun musicSplitAvailable(): Boolean {
+        val cfg = runtimeConfig.value
+        return cfg.behaviour.cutoutEnabled && cfg.behaviour.splitIslandEnabled &&
+            cfg.tileEnabled[DynamicTile.MUSIC] != false && !cfg.layout.collapsed.isNotch &&
             !isLandscapeSplitSuppressed() && satelliteFitsWidth()
+    }
 
     /**
      * Puts music where it belongs after anything that may have moved it: into the bubble while
@@ -2600,7 +2794,7 @@ class IslandOverlayController(private val context: Context) {
             if (expanded) return
             dismissJob?.cancel()
             currentDeadlineMs = null
-            forcedExpanded.value = null
+            setForcedExpanded(null)
             currentEvent.value = null
         }
         if (satelliteEvent.value?.id != music.id) parkInSatellite(music.copy(initiallyExpanded = false), null)
@@ -2610,7 +2804,7 @@ class IslandOverlayController(private val context: Context) {
     private fun restoreMusicToPill() {
         if (currentEvent.value != null || satelliteEvent.value != null) return
         musicPillToReturnTo()?.let { pill ->
-            forcedExpanded.value = null
+            setForcedExpanded(null)
             expanded = false
             currentEvent.value = pill
             syncWindowSize()
@@ -2618,9 +2812,11 @@ class IslandOverlayController(private val context: Context) {
     }
 
     /** The resting cutout is up: by the user's setting, or because music is parked beside it. */
-    private fun restingPillShown(): Boolean =
-        behaviourState.value.emptyPillActive ||
-            (behaviourState.value.cutoutEnabled && satelliteEvent.value?.media != null)
+    private fun restingPillShown(): Boolean {
+        val cfg = runtimeConfig.value
+        return cfg.behaviour.emptyPillActive ||
+            (cfg.behaviour.cutoutEnabled && satelliteEvent.value?.media != null)
+    }
 
     /** Empties the bubble and stops whatever was going to empty it. */
     private fun clearSatellite() {
@@ -2670,12 +2866,12 @@ class IslandOverlayController(private val context: Context) {
         val expired = deadline != null && deadline <= System.currentTimeMillis()
         clearSatellite()
         if (expired) return false
-        forcedExpanded.value = null
+        setForcedExpanded(null)
         expanded = false
         currentSystemEventType = bubbleSystemEventType
         currentEvent.value = bubble.copy(initiallyExpanded = false)
         currentDeadlineMs = deadline
-        collapseTrigger.value = System.currentTimeMillis()
+        bumpCollapseEpoch()
         if (deadline != null) {
             dismissJob = scope.launch {
                 val remaining = deadline - System.currentTimeMillis()
@@ -2715,10 +2911,10 @@ class IslandOverlayController(private val context: Context) {
         satelliteEvent.value = null
         satelliteSystemEventType = null
         satelliteDeadlineMs = null
-        forcedExpanded.value = null
+        setForcedExpanded(null)
         currentSystemEventType = null
         expanded = true
-        openRequest.value++
+        bumpOpenEpoch()
         currentEvent.value = bubble.copy(initiallyExpanded = true)
         armPillDismiss(bubbleDeadline)
         if (pill != null && satelliteAllowed(pill, bubble)) {
@@ -2745,13 +2941,13 @@ class IslandOverlayController(private val context: Context) {
         satelliteEvent.value = null
         satelliteSystemEventType = null
         satelliteDeadlineMs = null
-        forcedExpanded.value = null
+        setForcedExpanded(null)
         expanded = false
         currentSystemEventType = parkedSystemEventType
         currentEvent.value = parked.copy(initiallyExpanded = false)
         armPillDismiss(parkedDeadline)
         parkInSatellite(opened.copy(initiallyExpanded = false), openedDeadline, openedSystemEventType)
-        collapseTrigger.value = System.currentTimeMillis()
+        bumpCollapseEpoch()
         syncWindowSize()
     }
 
@@ -2904,18 +3100,18 @@ class IslandOverlayController(private val context: Context) {
                 val targetExpanded = if (isNoExpandLandscape) false else expandedTab
                 if (pinned) {
                     dismissJob?.cancel()
-                    forcedExpanded.value = targetExpanded
+                    setForcedExpanded(targetExpanded)
                     expanded = targetExpanded
                     currentEvent.value = previewEvent
                 } else {
-                    forcedExpanded.value = if (isNoExpandLandscape) false else null
+                    setForcedExpanded(if (isNoExpandLandscape) false else null)
                     expanded = false
                     currentEvent.value = null
                 }
                 syncMusicDock()
                 setTouchable(
                     !pinned && (currentEvent.value != null || satelliteEvent.value != null ||
-                        (behaviourState.value.emptyPillActive)),
+                        (runtimeConfig.value.behaviour.emptyPillActive)),
                 )
                 syncWindowSize()
             }
@@ -2970,7 +3166,7 @@ class IslandOverlayController(private val context: Context) {
     private fun systemEventDeadline(type: SystemEventType): Long? {
         if (isPersistentType(type)) return null
         return System.currentTimeMillis() +
-            (eventDurations[type] ?: behaviourState.value.normalDurationSeconds) * 1_000L
+            (runtimeConfig.value.eventDurations[type] ?: runtimeConfig.value.behaviour.normalDurationSeconds) * 1_000L
     }
 
     /**
@@ -2996,79 +3192,63 @@ class IslandOverlayController(private val context: Context) {
                 if (!headphonesLow) forgetLowHeadphone() else if (lowHeadphoneSwiped) return@collect
             }
             // Must precede the enabled filter below: a switched-off counterpart still ends the state
+            val cfgEarly = runtimeConfig.value
             if (signal is CutoutSignal.System) {
                 endPersistentEvent(
                     signal.type,
-                    incomingTakesOver = eventEnabled[signal.type] != false &&
-                        behaviourState.value.cutoutEnabled && !overlayHidden,
+                    incomingTakesOver = cfgEarly.eventEnabled[signal.type] != false &&
+                        cfgEarly.behaviour.cutoutEnabled && !overlayHidden,
                 )
             }
-            // Skip system events the user disabled for the pill.
-            if (signal is CutoutSignal.System && eventEnabled[signal.type] == false) return@collect
-            // Skip now-playing media when the music tile is turned off.
-            if (signal is CutoutSignal.Music && tileEnabled[DynamicTile.MUSIC] == false) return@collect
-            // Skip the current call when the phone tile is turned off.
-            if (signal is CutoutSignal.Call && tileEnabled[DynamicTile.PHONE] == false) return@collect
-            // Skip the running timer when the timer tile is turned off.
-            if (signal is CutoutSignal.Timer && tileEnabled[DynamicTile.TIMER] == false) return@collect
-            // Skip anything posted by an app the user muted on the Apps screen.
-            if (signal.sourcePackage() in disabledApps) return@collect
-            // Skip silent notifications when configured to ignore them.
-            if (signal is CutoutSignal.Notification && behaviourState.value.ignoreSilentNotifications && signal.isSilent) {
+            // Preference gates: tile switches, muted apps, silent notifications.
+            val cfg = cfgEarly
+            if (IslandSignalPolicy.shouldDrop(
+                    signal,
+                    cfg.eventEnabled,
+                    cfg.tileEnabled,
+                    cfg.disabledApps,
+                    cfg.behaviour,
+                )
+            ) {
                 return@collect
             }
 
-            val isNoExpandLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
-                (behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY ||
-                 behaviourState.value.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA)
-
-            val rawAutoExpand = when (signal) {
-                is CutoutSignal.Notification -> behaviourState.value.notificationsAutoExpand
-                is CutoutSignal.Music -> musicSettings.expandOnPlay
-                // The phone tile has no expanded state — it is shown as one bigger normal cutout.
-                is CutoutSignal.Call -> false
-                is CutoutSignal.Timer -> false
-                is CutoutSignal.System -> false
-                is CutoutSignal.SystemEnded -> false
-            }
             // "Normal only": this app's pill has no expanded state at all. Suppressing auto-expand
             // here keeps the window from ever being sized for it; the flag carried on the event is
             // what stops a tap toggling it open (and opens the app instead) — see [IslandEvent.normalOnly].
-            val normalOnly = signal.sourcePackage() in normalOnlyApps
-            val autoExpand = if (isNoExpandLandscape || normalOnly) false else rawAutoExpand
-
-            val resolvedEvent = resolver.resolve(
+            val normalOnly = IslandSignalPolicy.isNormalOnly(signal, cfg.normalOnlyApps)
+            val autoExpand = IslandSignalPolicy.effectiveAutoExpand(
                 signal = signal,
-                customIcons = customIcons,
-                musicSettings = musicSettings,
-                phoneSettings = phoneSettings,
-                timerSettings = timerSettings,
-                dynamicEventColor = eventDynamicColor,
-                dynamicEventColorRole = eventDynamicColorRole,
-                dynamicEventColorOpacity = eventDynamicColorOpacity,
-                animatedIconEnabled = eventAnimatedIcons,
-                animatedIconLoop = eventAnimatedIconLoops,
-                eventColorOverrides = eventColors,
-                hotspot = hotspotCard,
-                appearance = appearanceState.value,
-            ).copy(
+                behaviour = cfg.behaviour,
+                music = cfg.music,
+                normalOnlyApps = cfg.normalOnlyApps,
+                orientation = currentOrientation,
+                landscapeOrientation = Configuration.ORIENTATION_LANDSCAPE,
+            )
+
+            // Used further down to keep the pill closed in the no-expand landscape modes.
+            val isNoExpandLandscape = currentOrientation == Configuration.ORIENTATION_LANDSCAPE &&
+                (cfg.behaviour.horizontalCutoutMode == HorizontalCutoutMode.NORMAL_ONLY ||
+                    cfg.behaviour.horizontalCutoutMode == HorizontalCutoutMode.STICK_TO_CAMERA)
+
+            val resolvedEvent = resolveFromConfig(signal).copy(
                 initiallyExpanded = autoExpand,
                 normalOnly = normalOnly,
                 pinned = when (signal) {
-                    is CutoutSignal.Notification -> behaviourState.value.pinNotificationsMode.pinsNotifications
-                    is CutoutSignal.System -> behaviourState.value.pinNotificationsMode.pinsSystemEvents
+                    is CutoutSignal.Notification -> cfg.behaviour.pinNotificationsMode.pinsNotifications
+                    is CutoutSignal.System -> cfg.behaviour.pinNotificationsMode.pinsSystemEvents
                     else -> false
                 },
             ).let { if (liveDownloadId != null) it.copy(id = liveDownloadId) else it }
 
             if (signal is CutoutSignal.System && signal.type == SystemEventType.HEADPHONE_BATTERY &&
-                headphonesLow && eventEnabled[signal.type] != false
+                headphonesLow && cfg.eventEnabled[signal.type] != false
             ) {
                 lowHeadphoneEvent = resolvedEvent
             }
 
             if (overlayHidden) {
-                if (behaviourState.value.cutoutEnabled) {
+                if (runtimeConfig.value.behaviour.cutoutEnabled) {
                     savedEventBeforeHide = resolvedEvent
                     when (signal) {
                         is CutoutSignal.Music -> {
@@ -3181,7 +3361,7 @@ class IslandOverlayController(private val context: Context) {
                 syncWindowSize()
                 if (shouldHideForPlayerApp()) {
                     playerAppHidden = true
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     expanded = false
                     currentEvent.value = null
                     syncWindowSize()
@@ -3213,7 +3393,7 @@ class IslandOverlayController(private val context: Context) {
             }
             // Remember the system event (if any) so its auto-dismiss honours its per-event duration.
             currentSystemEventType = (signal as? CutoutSignal.System)?.type
-            forcedExpanded.value = if (isNoExpandLandscape) false else null
+            setForcedExpanded(if (isNoExpandLandscape) false else null)
             expanded = autoExpand
             currentEvent.value = resolvedEvent
             syncWindowSize()
@@ -3260,14 +3440,14 @@ class IslandOverlayController(private val context: Context) {
             if (signal is CutoutSignal.Music && shouldHideForPlayerApp()) {
                 playerAppHidden = true
                 dismissJob?.cancel()
-                forcedExpanded.value = null
+                setForcedExpanded(null)
                 expanded = false
                 currentEvent.value = null
                 syncWindowSize()
             }
             if (signal is CutoutSignal.Call && shouldHideForPhoneApp()) {
                 phoneAppHidden = true
-                forcedExpanded.value = null
+                setForcedExpanded(null)
                 expanded = false
                 currentEvent.value = null
                 syncWindowSize()
@@ -3294,7 +3474,8 @@ class IslandOverlayController(private val context: Context) {
             horizontalCutoutMode = mode,
             hideInLandscape = false,
         )
-        forcedExpanded.value = if (mode == HorizontalCutoutMode.STICK_TO_CAMERA) false else null
+        publishRuntimeConfig()
+        setForcedExpanded(if (mode == HorizontalCutoutMode.STICK_TO_CAMERA) false else null)
         expanded = false
         syncWindowSize()
         syncMusicDock()
@@ -3327,7 +3508,7 @@ class IslandOverlayController(private val context: Context) {
         // An event tapped out of the bubble borrowed the pill for as long as it was open; give it back.
         if (!targetExpanded && restoreSlotsOnCollapse) {
             restoreSlotsOnCollapse = false
-            if (behaviourState.value.expandedDisappearOnShrink) {
+            if (runtimeConfig.value.behaviour.expandedDisappearOnShrink) {
                 // The user asked for an expanded cutout to vanish on shrink rather than settle back,
                 // so hand the island to what it displaced instead of returning it to the bubble.
                 dismissJob?.cancel()
@@ -3528,7 +3709,7 @@ class IslandOverlayController(private val context: Context) {
      */
     private fun onOutsideTouch() {
         if (shouldCollapseOnOutsideTouch(expanded, previewPinned)) {
-            collapseTrigger.value = System.currentTimeMillis()
+            bumpCollapseEpoch()
         }
     }
 
@@ -3561,7 +3742,7 @@ class IslandOverlayController(private val context: Context) {
             persistentType = null
         }
         restoreSlotsOnCollapse = false
-        forcedExpanded.value = null
+        setForcedExpanded(null)
         expanded = false
         // Whatever is parked in the bubble is already visible, so slide it into the pill rather than
         // clearing the island and waiting out the usual return delay, which would read as a stutter.
@@ -3574,7 +3755,7 @@ class IslandOverlayController(private val context: Context) {
             dismissJob = scope.launch {
                 delay(MUSIC_RETURN_DELAY_MS)
                 livePillToReturnTo()?.let { pill ->
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     expanded = false
                     currentEvent.value = pill
                     syncWindowSize()
@@ -3610,14 +3791,7 @@ class IslandOverlayController(private val context: Context) {
      * The app a signal came from, or null for a device-level event (which belongs to no app and is
      * governed by the Events screen instead).
      */
-    private fun CutoutSignal.sourcePackage(): String? = when (this) {
-        is CutoutSignal.Notification -> packageName
-        is CutoutSignal.Music -> packageName
-        is CutoutSignal.Call -> packageName
-        is CutoutSignal.Timer -> packageName
-        is CutoutSignal.System -> null
-        is CutoutSignal.SystemEnded -> null
-    }
+
 
     /**
      * The music pill to fall back to once a transient pill is done, or null when music shouldn't be
@@ -3627,7 +3801,7 @@ class IslandOverlayController(private val context: Context) {
         if (showingLiveTile()) return null
         if (musicDocks()) return null
         if (!musicPlaying) return null
-        if (tileEnabled[DynamicTile.MUSIC] == false) return null
+        if (runtimeConfig.value.tileEnabled[DynamicTile.MUSIC] == false) return null
         // Stay hidden while the playing app is in the foreground and "Visible in player app" is off.
         if (shouldHideForPlayerApp()) return null
         return lastMusicEvent?.copy(initiallyExpanded = false)
@@ -3640,9 +3814,10 @@ class IslandOverlayController(private val context: Context) {
     private fun callPillToReturnTo(): IslandEvent? {
         if (showingLiveTile()) return null
         if (!callActive) return null
-        if (tileEnabled[DynamicTile.PHONE] == false) return null
+        val cfg = runtimeConfig.value
+        if (cfg.tileEnabled[DynamicTile.PHONE] == false) return null
         // The dialer stays on the call bus even when muted, so don't bring its pill back.
-        if (OnCallBus.state.value?.packageName in disabledApps) return null
+        if (OnCallBus.state.value?.packageName in cfg.disabledApps) return null
         if (shouldHideForPhoneApp()) return null
         return lastCallEvent?.copy(initiallyExpanded = false)
     }
@@ -3654,15 +3829,16 @@ class IslandOverlayController(private val context: Context) {
     private fun timerPillToReturnTo(): IslandEvent? {
         if (showingLiveTile()) return null
         if (!timerActive) return null
-        if (tileEnabled[DynamicTile.TIMER] == false) return null
+        if (runtimeConfig.value.tileEnabled[DynamicTile.TIMER] == false) return null
         return lastTimerEvent?.copy(initiallyExpanded = false)
     }
 
     private fun lockPillToReturnTo(): IslandEvent? {
         if (showingLiveTile()) return null
         if (!isDeviceLocked) return null
-        if (eventEnabled[SystemEventType.DEVICE_LOCKED] == false) return null
-        if (!behaviourState.value.cutoutEnabled) return null
+        val cfg = runtimeConfig.value
+        if (cfg.eventEnabled[SystemEventType.DEVICE_LOCKED] == false) return null
+        if (!cfg.behaviour.cutoutEnabled) return null
         return lastLockEvent?.copy(initiallyExpanded = false)
     }
 
@@ -3680,8 +3856,9 @@ class IslandOverlayController(private val context: Context) {
             }
         }
         val type = persistentType ?: return null
-        if (eventEnabled[type] == false) return null
-        if (!behaviourState.value.cutoutEnabled) return null
+        val cfg = runtimeConfig.value
+        if (cfg.eventEnabled[type] == false) return null
+        if (!cfg.behaviour.cutoutEnabled) return null
         return persistentEvent?.copy(initiallyExpanded = false)
     }
 
@@ -3715,15 +3892,18 @@ class IslandOverlayController(private val context: Context) {
         // Never time out a live cutout while it's active — it stays until playback / the call stops.
         if (isPinnedLiveTile() || currentEvent.value?.pinned == true) return
         // A system event with its own duration override wins; everything else uses the global normal.
-        val seconds = currentSystemEventType?.let { eventDurations[it] }
-            ?: behaviourState.value.normalDurationSeconds
+        // Clamp so a bad preference value cannot arm a 0 ms or multi-hour timer.
+        val cfg = runtimeConfig.value
+        val rawSeconds = currentSystemEventType?.let { cfg.eventDurations[it] }
+            ?: cfg.behaviour.normalDurationSeconds
+        val seconds = rawSeconds.coerceIn(MIN_DISMISS_SECONDS, MAX_DISMISS_SECONDS)
         currentDeadlineMs = System.currentTimeMillis() + seconds * 1_000L
         dismissJob = scope.launch {
             delay(seconds * 1_000L)
             // Return to the pinned preview if settings is still open.
             if (previewPinned) {
                 expanded = previewExpanded
-                forcedExpanded.value = previewExpanded
+                setForcedExpanded(previewExpanded)
                 currentEvent.value = previewEvent
                 syncWindowSize()
                 return@launch
@@ -3736,12 +3916,12 @@ class IslandOverlayController(private val context: Context) {
                 // A live tile outlived an interrupting event — fall back to its pill, collapsed.
                 livePill != null -> {
                     expanded = false
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     currentEvent.value = livePill
                 }
                 else -> {
                     expanded = false
-                    forcedExpanded.value = null
+                    setForcedExpanded(null)
                     currentEvent.value = null
                 }
             }
@@ -3961,6 +4141,10 @@ class IslandOverlayController(private val context: Context) {
 
         /** Half-length of the rotation cross-fade: island fades out, snaps, then fades back in. */
         const val ROTATION_FADE_MS = 150L
+
+        /** Inclusive bounds for [scheduleDismiss] duration, in seconds. */
+        const val MIN_DISMISS_SECONDS = 1
+        const val MAX_DISMISS_SECONDS = 120
 
         /**
          * Slack around the pill's touchable rectangle so its rounded edges, shadow and tap "boop"
