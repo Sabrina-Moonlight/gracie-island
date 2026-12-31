@@ -3,10 +3,12 @@ package com.ekoehler.expressivecutout.overlay
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -27,14 +29,11 @@ import kotlin.random.Random
 /** Time one full turn of the two strokes takes. */
 private const val RING_SPIN_MS = 4500f
 
-/** How far round each stroke reaches; the rest of each half turn is the gap the balls hop in. */
+/** How far round each stroke reaches; the rest of each half turn is the gap the balls cross. */
 private val RING_STROKE_SWEEP = (PI * 0.62).toFloat()
 
 /** The stroke is a point at its tail and reaches full width this far along its length. */
 private const val RING_TAIL_TAPER = 0.65f
-
-/** The slide of a stroke towards the cover, as a share of the gap between cover and ring. */
-private const val RING_DRIFT_OF_GAP = 0.4f
 
 /** A stroke at rest reaches half a turn, so the two close the ring; a hair more hides the seam. */
 private val RING_STILL_SWEEP = (PI + 0.01).toFloat()
@@ -52,13 +51,20 @@ private const val RING_RIBBONS = 3
 private const val RING_RIBBON_SAMPLES = 90
 private const val RING_RIBBON_WAVE = 0.28f
 private const val RING_RIBBON_WIDTH = 0.34f
+
+/** How much further than the main ribbon the strokes ripple, so they visibly ride the same wave. */
+private const val RING_STROKE_WAVE = 1.6f
 private const val RING_MAX_BALLS = 3
 
 /**
- * How far past the geometric middle of an empty stretch a ball starts, in radians. The tail ahead
- * is too fine to see at first, so the gap the eye sees sits further round than the drawn one.
+ * How far past the tail of the line ahead a ball lands, in radians. The tail is too fine to see at
+ * its very point, so the ball has to go a little further to be seen reaching it.
  */
-private const val RING_BALL_CENTRE_LEAD = 0.18f
+private const val RING_BALL_LANDING = 0.15f
+
+/** How long a ball takes to cross a gap, plus a random extra so they don't all move alike. */
+private const val RING_BALL_MIN_MS = 1000f
+private const val RING_BALL_EXTRA_MS = 200f
 
 /** How long a burst of speed lasts, from leaving the normal pace to settling back into it. */
 private const val RING_BURST_MS = 2300f
@@ -86,6 +92,12 @@ private const val RING_BALL_MIN_LEVEL = 0.9f
 private const val RING_COLOR_DRIFT = 0.5f
 private val TAU = (2.0 * PI).toFloat()
 
+/** The notification ring's waves move at this share of the music's pace. */
+private const val AURORA_PACE = 0.35f
+
+/** Seconds the colours of the notification ring take to go once round. */
+private const val AURORA_COLOR_TURN_S = 25f
+
 /** 0 to 1 with a soft start and end; [x] outside that range is clamped to it. */
 private fun smooth(x: Float): Float {
     val t = x.coerceIn(0f, 1f)
@@ -98,7 +110,7 @@ private fun smooth(x: Float): Float {
  * picks up where it stopped.
  */
 internal class AlbumRingSim(playing: Boolean = true) {
-    class Ball(var angle: Float, val durationMs: Float, val height: Float, val radius: Float) {
+    class Ball(val fromSecond: Boolean, val durationMs: Float, val radius: Float) {
         var ageMs = 0f
     }
 
@@ -111,8 +123,8 @@ internal class AlbumRingSim(playing: Boolean = true) {
     val balls = ArrayList<Ball>()
     private var nextBallInMs = 300f
 
-    /** Which of the two empty stretches gets the next ball, so they take turns. */
-    private var secondGapNext = false
+    /** Which of the two strokes sends the next ball, so they take turns. */
+    private var secondStrokeNext = false
 
     /** How long the current burst of speed has run, or negative when there is none. */
     private var burstMs = -1f
@@ -174,28 +186,20 @@ internal class AlbumRingSim(playing: Boolean = true) {
         angle += turn
         waveTime += dtMs / 1000f * level
 
-        // New balls only hop once the ring is moving at full pace again, and wait out a burst.
+        // New balls only set off once the ring is moving at full pace again, and wait out a burst.
         if (level >= 0.95f) nextBallInMs -= dtMs
         if (nextBallInMs <= 0f && burstMs < 0f) {
             if (balls.size < RING_MAX_BALLS) {
-                // The two strokes sit half a turn apart and the balls ride the ring with them, so a
-                // ball that starts in the middle of an empty stretch stays there.
-                val gapStart = if (secondGapNext) PI.toFloat() else 0f
                 balls += Ball(
-                    angle = angle + gapStart + (sweep + PI.toFloat()) / 2f + RING_BALL_CENTRE_LEAD,
-                    durationMs = 750f + Random.nextFloat() * 450f,
-                    height = 0.04f + Random.nextFloat() * 0.03f,
+                    fromSecond = secondStrokeNext,
+                    durationMs = RING_BALL_MIN_MS + Random.nextFloat() * RING_BALL_EXTRA_MS,
                     radius = 0.036f + Random.nextFloat() * 0.008f,
                 )
-                secondGapNext = !secondGapNext
+                secondStrokeNext = !secondStrokeNext
             }
             nextBallInMs = 700f + Random.nextFloat() * 1600f
         }
-        for (ball in balls) {
-            ball.ageMs += dtMs
-            // The balls ride the ring, so they leave and land on the same spot of it.
-            ball.angle += turn
-        }
+        for (ball in balls) ball.ageMs += dtMs
         balls.removeAll { it.ageMs >= it.durationMs }
     }
 }
@@ -218,9 +222,9 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 
 /**
  * The ring around the album cover while the music plays: waves of light, and over them two strokes that turn together, each a
- * fine point at its tail that thickens into a round head and slides a little towards the cover,
- * with small balls now and then hopping out of the middle of the empty stretches of the ring and
- * back into them, one side and then the other. Every few seconds the strokes race round, stretching
+ * fine point at its tail that thickens into a round head and ripples along with the waves of light,
+ * with small balls now and then crossing the gap from the head of one stroke to the tail of the
+ * other along the same wave, one side and then the other. Every few seconds the strokes race round, stretching
  * until they almost touch, then brake to the normal speed and shrink back.
  * It takes the place the still ring has in [AlbumArt], inside the same footprint, so nothing around
  * it moves.
@@ -275,7 +279,6 @@ private fun DrawScope.drawAlbumRing(
     // The ring's middle line sits this far from the cover's edge, as does the old still ring.
     val middle = gapPx + strokePx / 2f
     val level = sim.level
-    val drift = gapPx * RING_DRIFT_OF_GAP * level
     val headRadius = strokePx / 2f
     val sweep = sim.sweep
     val taper = RING_STILL_TAPER + (RING_TAIL_TAPER - RING_STILL_TAPER) * level
@@ -299,16 +302,75 @@ private fun DrawScope.drawAlbumRing(
         return
     }
 
-    // Soft ribbons of light rippling at their own pace, behind the strokes. They flatten and fade
-    // as the ring settles into a pause.
-    val time = sim.waveTime
+    // The waves of light go behind the strokes. They flatten and fade as the ring settles into a pause.
+    drawRibbons(path, brush, sim.waveTime, strokePx, level) { theta, offset -> point(theta, middle + offset) }
+
+    // The strokes are part of the waves of light: their middle line is the main ribbon, only wider.
+    fun strokeMiddle(theta: Float): Float =
+        middle + ribbonWave(theta, sim.waveTime, 0) * strokePx * RING_RIBBON_WAVE * RING_STROKE_WAVE * level
+
+    fun drawStroke(start: Float) {
+        path.rewind()
+        for (i in 0..RING_SAMPLES) {
+            val t = i / RING_SAMPLES.toFloat()
+            val width = headRadius * min(1f, t / taper).pow(0.9f)
+            val theta = start + t * sweep
+            val p = point(theta, strokeMiddle(theta) + width)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        for (i in RING_SAMPLES downTo 0) {
+            val t = i / RING_SAMPLES.toFloat()
+            val width = headRadius * min(1f, t / taper).pow(0.9f)
+            val theta = start + t * sweep
+            val p = point(theta, strokeMiddle(theta) - width)
+            path.lineTo(p.x, p.y)
+        }
+        path.close()
+        drawPath(path, brush)
+        drawCircle(brush, headRadius, point(start + sweep, strokeMiddle(start + sweep)))
+    }
+
+    drawStroke(sim.angle)
+    drawStroke(sim.angle + PI.toFloat())
+
+    val ballShow = (1f - (sim.stretch - RING_STROKE_SWEEP) / RING_BALL_HIDE_STRETCH).coerceIn(0f, 1f)
+    for (ball in sim.balls) {
+        val p = ball.ageMs / ball.durationMs
+        val fade = min(1f, min(p / 0.12f, (1f - p) / 0.12f)).coerceAtLeast(0f)
+        // From the head of its stroke, across the gap, to the tail of the other one.
+        val start = if (ball.fromSecond) sim.angle + PI.toFloat() else sim.angle
+        val theta = start + sweep + (PI.toFloat() - sweep + RING_BALL_LANDING) * smooth(p)
+        drawCircle(
+            brush = brush,
+            radius = side * ball.radius,
+            center = point(theta, strokeMiddle(theta)),
+            alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
+        )
+    }
+}
+
+/** How far ribbon [k] sits from the ring's middle line at [theta], from -1.5 to 1.5. */
+private fun ribbonWave(theta: Float, time: Float, k: Int): Float =
+    sin(theta * (3 + k) + time * (2.2f - k * 1.7f)) + 0.5f * sin(theta * 2 - time * 1.3f + k * 2)
+
+/**
+ * Soft ribbons of light rippling all the way round, each at its own pace. [point] gives the spot
+ * at an angle, pushed out from the ring's middle line by an offset.
+ */
+private fun DrawScope.drawRibbons(
+    path: Path,
+    brush: Brush,
+    time: Float,
+    strokePx: Float,
+    level: Float,
+    point: (theta: Float, offset: Float) -> Offset,
+) {
     for (k in 0 until RING_RIBBONS) {
         path.rewind()
         for (i in 0 until RING_RIBBON_SAMPLES) {
             val theta = TAU * i / RING_RIBBON_SAMPLES
-            val wave = sin(theta * (3 + k) + time * (2.2f - k * 1.7f)) +
-                0.5f * sin(theta * 2 - time * 1.3f + k * 2)
-            val p = point(theta, middle + wave * strokePx * RING_RIBBON_WAVE * level)
+            val wave = ribbonWave(theta, time, k)
+            val p = point(theta, wave * strokePx * RING_RIBBON_WAVE * level)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
@@ -318,39 +380,31 @@ private fun DrawScope.drawAlbumRing(
         drawPath(path, brush, alpha = alpha * 0.25f, style = Stroke(width = width * 3f))
         drawPath(path, brush, alpha = alpha, style = Stroke(width = width))
     }
+}
 
-    fun drawStroke(start: Float) {
-        path.rewind()
-        for (i in 0..RING_SAMPLES) {
-            val t = i / RING_SAMPLES.toFloat()
-            val width = headRadius * min(1f, t / taper).pow(0.9f)
-            val p = point(start + t * sweep, middle + drift * (1f - 2f * t) + width)
-            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+/**
+ * The ring of a notification's badge: only the waves of light, round the whole circle and moving
+ * slowly, inside the footprint a plain border of [strokeWidth] would take. It draws behind the
+ * content and only asks for frames while the badge is in composition.
+ */
+@Composable
+internal fun Modifier.auroraRing(colors: List<Color>, strokeWidth: Dp): Modifier {
+    val seconds = remember { mutableFloatStateOf(0f) }
+    val path = remember { Path() }
+    LaunchedEffect(Unit) {
+        val start = withFrameNanos { it }
+        while (true) {
+            withFrameNanos { seconds.floatValue = (it - start) / 1_000_000_000f }
         }
-        for (i in RING_SAMPLES downTo 0) {
-            val t = i / RING_SAMPLES.toFloat()
-            val width = headRadius * min(1f, t / taper).pow(0.9f)
-            val p = point(start + t * sweep, middle + drift * (1f - 2f * t) - width)
-            path.lineTo(p.x, p.y)
-        }
-        path.close()
-        drawPath(path, brush)
-        drawCircle(brush, headRadius, point(start + sweep, middle - drift))
     }
-
-    drawStroke(sim.angle)
-    drawStroke(sim.angle + PI.toFloat())
-
-    val ballShow = (1f - (sim.stretch - RING_STROKE_SWEEP) / RING_BALL_HIDE_STRETCH).coerceIn(0f, 1f)
-    for (ball in sim.balls) {
-        val p = ball.ageMs / ball.durationMs
-        val hop = 4f * p * (1f - p)
-        val fade = min(1f, min(p / 0.12f, (1f - p) / 0.12f)).coerceAtLeast(0f)
-        drawCircle(
-            brush = brush,
-            radius = side * ball.radius * (1f + 0.25f * hop),
-            center = point(ball.angle, middle + ball.height * side * hop),
-            alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
-        )
+    return drawBehind {
+        // Read while drawing, so each frame redraws the ring without recomposing anything.
+        val now = seconds.floatValue
+        val strokePx = strokeWidth.toPx()
+        val middle = size.minDimension / 2f - strokePx / 2f
+        val brush = ringBrush(colors, -now / AURORA_COLOR_TURN_S)
+        drawRibbons(path, brush, now * AURORA_PACE, strokePx, level = 1f) { theta, offset ->
+            Offset(center.x + cos(theta) * (middle + offset), center.y + sin(theta) * (middle + offset))
+        }
     }
 }

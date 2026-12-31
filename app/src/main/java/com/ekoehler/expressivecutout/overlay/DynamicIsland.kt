@@ -6390,7 +6390,7 @@ internal fun IconBadge(
             glyphColor = defaultGlyph ?: event.accent
         }
     }
-    // Same thin ring as the album cover, drawn inside the badge's footprint so nothing shifts.
+    // A slow ring of light, as thin as a border and drawn inside the badge's footprint so nothing shifts.
     val ringWidth = if (event.badgeRing) badgeSize * ALBUM_STROKE_FRACTION else 0.dp
     val ringGap = if (event.badgeRing) badgeSize * ALBUM_STROKE_GAP_FRACTION else 0.dp
     // A badge showing a picture of its own (a contact, a cover, an app icon) is ringed in that
@@ -6399,7 +6399,7 @@ internal fun IconBadge(
     Box(
         modifier = modifier
             .size(badgeSize)
-            .then(if (event.badgeRing) Modifier.border(ringWidth, ringBrush(ringStops), CircleShape) else Modifier)
+            .then(if (event.badgeRing) Modifier.auroraRing(ringStops, ringWidth) else Modifier)
             .padding(ringWidth + ringGap)
             .clip(CircleShape)
             .background(badgeColor),
