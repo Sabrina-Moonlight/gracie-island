@@ -127,8 +127,6 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.BlendMode
@@ -591,6 +589,8 @@ fun DynamicIsland(
     /** Which side of the camera hole the status dot sits on. */
     statusDotSide: StatusDotSide = StatusDotSide.RIGHT,
     permissionDotsEnabled: Boolean = false,
+    /** The lit dots when they ride in the bubble instead of on the pill; [permissionUsage] is then empty. */
+    bubbleDots: PermissionUsage = PermissionUsage(),
     permissionUsage: PermissionUsage = PermissionUsage(),
     permissionDotPosition: PermissionDotPosition = PermissionDotPosition.RIGHT,
     permissionDotColors: PermissionDotColors = PermissionDotColors(),
@@ -1007,8 +1007,9 @@ fun DynamicIsland(
     // Waits a few seconds so the microphone blinking off mid-call doesn't lift it early.
     val context = LocalContext.current
     val deafened by CallAudioBus.deafened.collectAsStateWithLifecycle()
-    LaunchedEffect(permissionUsage.microphone) {
-        if (permissionUsage.microphone) {
+    val microphoneLit = permissionUsage.microphone || bubbleDots.microphone
+    LaunchedEffect(microphoneLit) {
+        if (microphoneLit) {
             CallAudioBus.refresh(context)
         } else {
             delay(DEAFEN_RELEASE_DELAY_MS)
@@ -1422,9 +1423,14 @@ fun DynamicIsland(
     // The bubble is hidden whenever the expanded card is up (it would claim the same room), during a
     // call (the call cutout fills its own trailing edge). Kept in a remembered slot like the pill’s
     // own event so it can animate out after being cleared.
+    val dotBubble = bubbleDots.count > 0 && !isExpanded && (!isCall || emptyPill) && !isTiny
+    val satelliteShown = (satelliteSharing || dotBubble) && present
     var lastSatellite by remember { mutableStateOf<IslandEvent?>(null) }
-    if (satellite != null) lastSatellite = satellite
-    val satelliteShown = satelliteSharing && present
+    var lastBubbleDots by remember { mutableStateOf(PermissionUsage()) }
+    if (satelliteShown) {
+        lastSatellite = if (satelliteSharing) satellite else null
+        lastBubbleDots = if (dotBubble) bubbleDots else PermissionUsage()
+    }
     val satelliteReveal = remember { Animatable(0f) }
     LaunchedEffect(satelliteShown) {
         satelliteReveal.animateTo(
@@ -1859,10 +1865,20 @@ fun DynamicIsland(
         // centred, camera-anchored offset, so it can never slide off the cutout as a bubble appears
         // or leaves. The bubble tracks the pill's animated width instead, staying glued to its edge.
         // The bubble has no place beside a player at the side, not even while it scales away.
-        lastSatellite?.takeIf { !atSide && satelliteReveal.value > 0.01f }?.let { bubble ->
+        if (!atSide && satelliteReveal.value > 0.01f) {
+            val bubble = lastSatellite
             val diameterDp = collapsed.heightDp
+            val bubbleWidth by animateDpAsState(
+                if (lastBubbleDots.count > 0) {
+                    dotBubbleWidthDp(diameterDp, lastBubbleDots, bubble != null).dp
+                } else {
+                    diameterDp.dp
+                },
+                label = "bubbleWidth",
+            )
+            val bubbleOnLeft = satellitePosition == SatellitePosition.LEFT
             val pillLength = if (isStickToCamera) revealHeight else revealWidth
-            val step = pillLength / 2 + SATELLITE_GAP_DP.dp + (diameterDp / 2).dp
+            val step = pillLength / 2 + SATELLITE_GAP_DP.dp + bubbleWidth / 2
             val towardsBubble = if (satellitePosition == SatellitePosition.LEFT) -step else step
             Box(
                 modifier = Modifier
@@ -1876,6 +1892,18 @@ fun DynamicIsland(
                 SatelliteBubble(
                     event = bubble,
                     diameterDp = diameterDp,
+                    widthDp = bubbleWidth,
+                    onLeft = bubbleOnLeft,
+                    dots = {
+                        BubbleDots(
+                            usage = lastBubbleDots,
+                            colors = permissionDotColors,
+                            heightDp = diameterDp,
+                            onLeft = bubbleOnLeft,
+                            deafened = deafened,
+                            onToggleDeafen = { CallAudioBus.toggleDeafen(context) },
+                        )
+                    },
                     appearance = appearance,
                     onClick = onSatelliteClick,
                     modifier = Modifier.graphicsLayer {
@@ -3060,21 +3088,18 @@ private fun CollapsedContent(
             (!isStickToCamera || event.showsTextWhenStuck)
         ) {
             event.trailingText?.let { trailingText ->
-                // A notification's trailing text is its app's count: it wears the ring's gradient.
-                val countBrush = if (event.notificationKey != null && event.call == null && event.media == null) {
-                    Brush.linearGradient(eventRingStops(event))
+                // A notification's trailing text is its app's count: it wears the ring's main colour.
+                val countColor = if (event.notificationKey != null && event.call == null && event.media == null) {
+                    readableCountColor(eventRingStops(event).first(), LocalContentColor.current)
                 } else {
                     null
                 }
                 Text(
                     text = trailingText,
-                    color = if (countBrush != null) {
-                        Color.Unspecified
-                    } else {
-                        event.colorOverride?.resolve() ?: event.trailingTextColor ?: LocalContentColor.current
-                    },
-                    style = countBrush?.let { LocalTextStyle.current.merge(TextStyle(brush = it)) }
-                        ?: LocalTextStyle.current,
+                    color = countColor
+                        ?: event.colorOverride?.resolve()
+                        ?: event.trailingTextColor
+                        ?: LocalContentColor.current,
                     fontSize = (heightDp * 0.34f).sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -6330,6 +6355,13 @@ internal fun AlbumArt(
 /** Circle for a round (spinning or circle-cropped) cover, else a rounded square whose radius scales with [size]. */
 private fun albumArtShape(round: Boolean, size: Dp) =
     if (round) CircleShape else RoundedCornerShape(size * 0.24f)
+
+/**
+ * The count's colour: [color] as it is, lightened when it is too dark to read where the pill writes
+ * in a light [content] colour.
+ */
+private fun readableCountColor(color: Color, content: Color): Color =
+    if (content.luminance() > 0.5f && color.luminance() < 0.18f) lerp(color, Color.White, 0.45f) else color
 
 /** The colours of [event]'s badge ring: those of its picture, else soft shades of its own colour. */
 @Composable

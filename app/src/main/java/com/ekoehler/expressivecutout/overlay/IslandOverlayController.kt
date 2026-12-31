@@ -1010,6 +1010,15 @@ class IslandOverlayController(private val context: Context) {
                 // (the real camera side), not the edge the rotation value suggests.
                 val rot270 = if (isStickMode) cameraOnRight else rotation == Surface.ROTATION_270
 
+                // With Split island on, the lit dots ride in the bubble and the pill draws none.
+                val dotsInBubble = dotsGoInBubble(
+                    splitEnabled = behaviour.splitIslandEnabled && !layout.collapsed.isNotch,
+                    dotsOn = permissionDotsEnabled || permissionDotPreview,
+                    usage = permissionUsage,
+                    landscape = orientation == Configuration.ORIENTATION_LANDSCAPE,
+                    mode = behaviour.horizontalCutoutMode,
+                )
+
                 LocalizedOverlayContent {
                     ExpressiveCutoutTheme {
                         DynamicIsland(
@@ -1072,7 +1081,8 @@ class IslandOverlayController(private val context: Context) {
                             statusDotEnabled = behaviour.showStatusDot,
                             statusDotSide = behaviour.statusDotSide,
                             permissionDotsEnabled = permissionDotsEnabled || permissionDotPreview,
-                            permissionUsage = permissionUsage,
+                            permissionUsage = if (dotsInBubble) PermissionUsage() else permissionUsage,
+                            bubbleDots = if (dotsInBubble) permissionUsage else PermissionUsage(),
                             permissionDotPosition = permissionDotPosition,
                             permissionDotColors = permissionDotColors,
                             permissionDotsVertical = permissionDotVertical,
@@ -1489,11 +1499,76 @@ class IslandOverlayController(private val context: Context) {
 
     /** The side the user picked for the dots, except that the microphone's button goes right of the camera. */
     private fun dotsSide(): PermissionDotPosition =
-        if (PermissionUsageMonitor.usage.value.microphone && cameraRightEdgeDp.value != null) {
+        if (pillUsage().microphone && cameraRightEdgeDp.value != null) {
             PermissionDotPosition.RIGHT
         } else {
             permissionDotPositionState.value
         }
+
+    /**
+     * Whether the lit dots ride in the bubble beside the pill instead of on it. In landscape only the
+     * Center mode draws a bubble that way; stuck to the camera the dots keep their place on the pill.
+     */
+    private fun dotsGoInBubble(
+        splitEnabled: Boolean,
+        dotsOn: Boolean,
+        usage: PermissionUsage,
+        landscape: Boolean,
+        mode: HorizontalCutoutMode,
+    ): Boolean = splitEnabled && dotsOn && usage.count > 0 &&
+        (!landscape || mode == HorizontalCutoutMode.CENTER)
+
+    private fun dotsInBubbleNow(): Boolean = dotsGoInBubble(
+        splitEnabled = behaviourState.value.splitIslandEnabled && !layoutState.value.collapsed.isNotch,
+        dotsOn = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value,
+        usage = PermissionUsageMonitor.usage.value,
+        landscape = orientationState.value == Configuration.ORIENTATION_LANDSCAPE,
+        mode = behaviourState.value.horizontalCutoutMode,
+    )
+
+    /** The usage the pill itself has to seat: none while the dots are in the bubble. */
+    private fun pillUsage(): PermissionUsage =
+        if (dotsInBubbleNow()) PermissionUsage() else PermissionUsageMonitor.usage.value
+
+    /** Whether the bubble is up for the dots right now, under the conditions [DynamicIsland] draws it. */
+    private fun dotBubbleShown(): Boolean =
+        !expanded && dotsInBubbleNow() && currentEvent.value?.call == null && !isTinyTile()
+
+    /**
+     * The bubble's left and right edges in pixels from the middle of the window, or null when none is
+     * up. It starts a gap past the pill's end, as [DynamicIsland] places it.
+     */
+    private fun bubbleEdgesPx(): Pair<Int, Int>? {
+        val dotBubble = dotBubbleShown()
+        val parked = satelliteEvent.value != null
+        if (expanded || (!parked && !dotBubble)) return null
+        val collapsed = layoutState.value.collapsed
+        val dims = effectiveDims(layoutState.value, expanded = false)
+        val gapPx = (SATELLITE_GAP_DP * density).toInt()
+        val dotBonusPx = (permissionDotWidthBonusDp(false) * density).toInt()
+        val trailingGrowthPx = (statusDotGrowthDp(false) * density).toInt()
+        val textGrowthPx = (textGrowthDp(false) * density).toInt()
+        val splitPx = (satelliteSplitDp() * density).toInt()
+        val pillWidthPx = displayWidthPx * dims.widthPercent / 100 + dotBonusPx * 2 + trailingGrowthPx * 2 + textGrowthPx * 2 - splitPx +
+            notchOverhangPx(dims)
+        val split = splitPillNow()
+        val pillCenterPx = split?.let { (it.edges.centerDp * density).toInt() }
+            ?: ((dims.offsetXDp * density).toInt() + satelliteShiftPx(splitPx))
+        val toPill = (split?.let { (it.edges.widthDp * density).toInt() } ?: pillWidthPx) / 2 + gapPx
+        val widthDp = if (dotBubble) {
+            dotBubbleWidthDp(collapsed.heightDp, PermissionUsageMonitor.usage.value, satelliteSplitDp() > 0)
+        } else {
+            collapsed.heightDp
+        }
+        val widthPx = (widthDp * density).toInt()
+        return if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) {
+            val right = pillCenterPx - toPill
+            right - widthPx to right
+        } else {
+            val left = pillCenterPx + toPill
+            left to left + widthPx
+        }
+    }
 
     /**
      * The resting pill's cutout: the collapsed one widened to hold the clock, unread count and battery
@@ -1505,7 +1580,7 @@ class IslandOverlayController(private val context: Context) {
         // Music parked beside the pill needs a pill to sit next to, so it is drawn then.
         if (!behaviour.showEmptyCutout && satelliteEvent.value?.media == null) {
             val hidden = collapsed.asHiddenEmptyCutout(behaviour.hiddenEmptyWidthPercent)
-            val usage = PermissionUsageMonitor.usage.value
+            val usage = pillUsage()
             val dotsOn = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
             if (!dotsOn || !usage.microphone) return hidden
             return hidden.widenedRightFor(
@@ -1523,17 +1598,17 @@ class IslandOverlayController(private val context: Context) {
             CellBus.status.value,
         )
         val hasItems = emptyPillHasItems(info, sweData)
-        if (!hasItems && !PermissionUsageMonitor.usage.value.microphone) return collapsed
+        if (!hasItems && !pillUsage().microphone) return collapsed
         val dotsEnabled = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
         val dotRoomDp = if (dotsEnabled) {
-            emptyPillDotRoomDp(PermissionUsageMonitor.usage.value, collapsed.heightDp, permissionDotVerticalState.value)
+            emptyPillDotRoomDp(pillUsage(), collapsed.heightDp, permissionDotVerticalState.value)
         } else {
             0f
         }
         if (!hasItems) {
             val needed = if (dotRoomDp > 0f && dotsSide() != PermissionDotPosition.LEFT) {
                 permissionDotEndInsetDp(collapsed.heightDp) + permissionDotVisibleWidthDp(
-                    PermissionUsageMonitor.usage.value, collapsed.heightDp, permissionDotVerticalState.value,
+                    pillUsage(), collapsed.heightDp, permissionDotVerticalState.value,
                 )
             } else {
                 0f
@@ -1587,6 +1662,13 @@ class IslandOverlayController(private val context: Context) {
                 .map { it.count to it.microphone }
                 .distinctUntilChanged()
                 .collect { syncWindowSize() }
+        }
+        // The dots' bubble reaches further once nothing is parked in it, as the pill grows back.
+        scope.launch {
+            satelliteEvent
+                .map { it != null }
+                .distinctUntilChanged()
+                .collect { if (dotBubbleShown()) syncWindowSize() }
         }
     }
 
@@ -2135,35 +2217,19 @@ class IslandOverlayController(private val context: Context) {
      * width plus the gap - so what is tappable is exactly what is drawn.
      */
     private fun satelliteTouchRect(viewWidth: Int, viewHeight: Int): Rect? {
-        if (satelliteEvent.value == null) return null
         if (expanded) return null
-        if (isStuckToCamera()) return stuckSatelliteTouchRect(viewWidth, viewHeight)
-        val collapsed = layoutState.value.collapsed
-        val dims = effectiveDims(layoutState.value, expanded = false)
-        val diameterPx = (collapsed.heightDp * density).toInt()
-        val gapPx = (SATELLITE_GAP_DP * density).toInt()
-        val dotBonusPx = (permissionDotWidthBonusDp(false) * density).toInt()
-        val trailingGrowthPx = (statusDotGrowthDp(false) * density).toInt()
-        val textGrowthPx = (textGrowthDp(false) * density).toInt()
-        val splitPx = (satelliteSplitDp() * density).toInt()
-        val pillWidthPx = displayWidthPx * dims.widthPercent / 100 + dotBonusPx * 2 + trailingGrowthPx * 2 + textGrowthPx * 2 - splitPx +
-            notchOverhangPx(dims)
-        val margin = (TOUCH_MARGIN_DP * density).toInt()
-        val centerX = viewWidth / 2 + (dims.offsetXDp * density).toInt() + satelliteShiftPx(splitPx)
-        val split = splitPillNow()
-        val pillCenterX = split?.let { viewWidth / 2 + (it.edges.centerDp * density).toInt() } ?: centerX
-        val step = (split?.let { (it.edges.widthDp * density).toInt() } ?: pillWidthPx) / 2 + gapPx + diameterPx / 2
-        val satelliteCenterX = if (behaviourState.value.satellitePosition == SatellitePosition.LEFT) {
-            pillCenterX - step
-        } else {
-            pillCenterX + step
+        if (isStuckToCamera()) {
+            return if (satelliteEvent.value == null) null else stuckSatelliteTouchRect(viewWidth, viewHeight)
         }
+        val (left, right) = bubbleEdgesPx() ?: return null
+        val collapsed = layoutState.value.collapsed
+        val margin = (TOUCH_MARGIN_DP * density).toInt()
         val topPx = (collapsed.offsetYDp * density).toInt()
-        val bottomPx = topPx + diameterPx
+        val bottomPx = topPx + (collapsed.heightDp * density).toInt()
         return Rect(
-            (satelliteCenterX - diameterPx / 2 - margin).coerceAtLeast(0),
+            (viewWidth / 2 + left - margin).coerceAtLeast(0),
             (topPx - margin).coerceAtLeast(0),
-            (satelliteCenterX + diameterPx / 2 + margin).coerceAtMost(viewWidth),
+            (viewWidth / 2 + right + margin).coerceAtMost(viewWidth),
             (bottomPx + margin).coerceAtMost(if (viewHeight > 0) viewHeight else bottomPx + margin),
         )
     }
@@ -2340,7 +2406,11 @@ class IslandOverlayController(private val context: Context) {
                 edges.rightDp + if (onLeft) 0 else bubbleDp,
             )
         } ?: 0f
-        return ((maxOf(islandWidthDp, splitReachDp) + WINDOW_MARGIN_DP * 2) * density).toInt().coerceAtMost(displayWidthPx)
+        // The bubble of dots reaches past the pill, on one side only: the centred window needs it twice.
+        val dotReachDp = bubbleEdgesPx()?.takeIf { !expanded && dotBubbleShown() }
+            ?.let { (left, right) -> 2f * maxOf(-left, right) / density } ?: 0f
+        return ((maxOf(islandWidthDp, splitReachDp, dotReachDp) + WINDOW_MARGIN_DP * 2) * density).toInt()
+            .coerceAtMost(displayWidthPx)
     }
 
     /**
@@ -2373,7 +2443,7 @@ class IslandOverlayController(private val context: Context) {
         if (!event.hasCollapsedTrailingContent() && !statusDotTrailing && cameraRightEdgeDp.value == null) return 0
         val collapsed = layoutState.value.collapsed
         val roomDp = permissionDotTrailingInsetDp(
-            PermissionUsageMonitor.usage.value,
+            pillUsage(),
             collapsed.heightDp,
             permissionDotVerticalState.value,
         )
@@ -2422,7 +2492,7 @@ class IslandOverlayController(private val context: Context) {
         val pillLeftDp = pillLeftBaseDp - permissionDotWidthBonusDp(false)
         val leftDotsDp = if (dotsOnLeftNow(statusDotShownOnPill(event))) {
             permissionDotLeadingInsetDp(
-                PermissionUsageMonitor.usage.value,
+                pillUsage(),
                 collapsed.heightDp,
                 permissionDotVerticalState.value,
             )
@@ -2438,7 +2508,7 @@ class IslandOverlayController(private val context: Context) {
         val dotsShown = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
         val insetDp = if (dotsShown && !dotsOnLeftNow(statusDotShownOnPill(event))) {
             permissionDotTrailingInsetDp(
-                PermissionUsageMonitor.usage.value,
+                pillUsage(),
                 collapsed.heightDp,
                 permissionDotVerticalState.value,
             )
@@ -2472,7 +2542,7 @@ class IslandOverlayController(private val context: Context) {
             cameraLeftEdgeDp = cameraLeftEdgeDp.value,
             cameraRightEdgeDp = cameraRightEdgeDp.value,
             heightDp = collapsed.heightDp,
-            usage = PermissionUsageMonitor.usage.value,
+            usage = pillUsage(),
             vertical = permissionDotVerticalState.value,
             contentWidthDp = event.collapsedTrailingContentWidthDp(collapsed.heightDp, false),
         )
@@ -2505,7 +2575,7 @@ class IslandOverlayController(private val context: Context) {
         val width = displayWidthExactDp.value * collapsed.widthPercent / 100f - splitDp
         val pillRightDp = collapsed.offsetXDp + shiftDp + width / 2f
         val pillLeftDp = collapsed.offsetXDp + shiftDp - width / 2f
-        val usage = PermissionUsageMonitor.usage.value
+        val usage = pillUsage()
         val vertical = permissionDotVerticalState.value
         val dotsShown = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value
         val dotsOnLeft = dotsOnLeftNow(statusDotShownOnPill(event))
@@ -2571,7 +2641,7 @@ class IslandOverlayController(private val context: Context) {
         val left = collapsed.offsetXDp + shiftDp - width / 2f
         return permissionDotsOnLeftSide(
             configuredLeft = dotsSide() == PermissionDotPosition.LEFT,
-            usage = PermissionUsageMonitor.usage.value,
+            usage = pillUsage(),
             heightDp = collapsed.heightDp,
             vertical = permissionDotVerticalState.value,
             pillLeftBaseDp = left,
@@ -2621,7 +2691,7 @@ class IslandOverlayController(private val context: Context) {
             event = event,
             statusDotShown = event != null && statusDotShownOnPill(event),
             dotsEnabled = permissionDotEnabledState.value || PermissionDotPreviewBus.active.value,
-            usage = PermissionUsageMonitor.usage.value,
+            usage = pillUsage(),
             vertical = permissionDotVerticalState.value,
             emptyInfo = emptyInfoState.value,
             sweData = SweData(

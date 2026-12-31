@@ -142,6 +142,9 @@ object CallAudioBus {
      * on a real change). So the numeric UID is taken through ignore and then allow, which makes the
      * system re-check the live call, and the package is left on allow. What the system reports
      * afterwards is checked and the whole thing retried. Returns whether the app is audible again.
+     *
+     * Only the permission decides the answer. The audio dump also lists past events, so a match there
+     * is worth another try but must never keep the call deafened once the permission is back.
      */
     private fun liftAppOp(app: String): Boolean {
         val uid = uidOf(app)
@@ -152,17 +155,19 @@ object CallAudioBus {
             }
             append("appops set $app PLAY_AUDIO allow")
         }
+        var allowed = false
         repeat(LIFT_ATTEMPTS) {
             ShizukuState.runAsShell(script)
             Thread.sleep(LIFT_SETTLE_MS)
             val state = appOpState(app)
             Log.i(TAG, "PLAY_AUDIO of $app after lifting: $state")
-            if (state != null && !state.isSilenced() && !liveSilenceStuck(app, uid)) return true
+            allowed = state != null && !state.isSilenced()
+            if (allowed && !liveSilenceStuck(app, uid)) return true
         }
-        return false
+        return allowed
     }
 
-    /** Whether the system still lists a sound of [app] as silenced by the audio permission. */
+    /** Whether the audio dump still mentions a sound of [app] being silenced by the permission. */
     private fun liveSilenceStuck(app: String, uid: Int?): Boolean {
         val out = ShizukuState.shellOutput("dumpsys audio | grep -i opPlayAudio") ?: return false
         if (out.isBlank()) return false

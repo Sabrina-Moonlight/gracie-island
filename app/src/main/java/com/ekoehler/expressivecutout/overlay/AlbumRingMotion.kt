@@ -47,23 +47,37 @@ private const val RING_BURST_SPEED = 5.5f
 private val TAU = (2.0 * PI).toFloat()
 
 /**
- * One ribbon of light: its waves (a whole number, so it closes), where they start, its pace, its
- * strength and how far it sits from the ring's middle line.
+ * One ribbon of light: three waves of different lengths (whole numbers, so it closes) mixed into a
+ * shape of its own, where they start, its pace, its strength and how far it sits from the ring's
+ * middle line.
  */
-private class Ribbon(val lobes: Int, val phase: Float, val pace: Float, val alpha: Float, val offset: Float)
+private class Ribbon(
+    val lobes: Int,
+    val ripples: Int,
+    val shimmers: Int,
+    val phase: Float,
+    val pace: Float,
+    val alpha: Float,
+    val offset: Float,
+)
 
 private val RIBBONS = arrayOf(
-    Ribbon(3, 0f, 1f, 0.95f, 0f),
-    Ribbon(4, 1.9f, 0.72f, 0.8f, 0.012f),
-    Ribbon(3, 3.7f, 1.25f, 0.8f, -0.012f),
-    Ribbon(5, 5.1f, 0.86f, 0.55f, 0.022f),
-    Ribbon(4, 2.6f, 1.13f, 0.6f, -0.02f),
+    Ribbon(3, 5, 8, 0f, 1f, 0.95f, 0f),
+    Ribbon(4, 7, 9, 1.9f, 0.72f, 0.8f, 0.012f),
+    Ribbon(2, 5, 7, 3.7f, 1.25f, 0.8f, -0.012f),
+    Ribbon(5, 6, 11, 5.1f, 0.86f, 0.55f, 0.022f),
+    Ribbon(3, 4, 10, 2.6f, 1.13f, 0.6f, -0.02f),
 )
+
+/** How much each of a ribbon's three waves adds to its shape; together they make one. */
+private const val RING_LOBE_SHARE = 0.6f
+private const val RING_RIPPLE_SHARE = 0.28f
+private const val RING_SHIMMER_SHARE = 0.12f
 
 /** Every size below is a share of a unit in which the picture's half side is this much. */
 private const val RING_COVER_SHARE = 0.33f
 private const val RING_MIDDLE = 0.055f
-private const val RING_WAVE = 0.0112f
+private const val RING_WAVE = 0.023f
 private const val RING_LINE = 0.0105f
 
 /** Rings narrower than this draw fewer, thicker ribbons, or they turn into a smudge. */
@@ -90,12 +104,8 @@ internal class AlbumRingSim(playing: Boolean = true) {
     var angle = 0f
         private set
 
-    /** The clock the waves sway by; it runs at half pace through a pause. */
+    /** The clock the waves sway by; half pace through a pause, and as fast as the turn in a burst. */
     var waveTime = 0f
-        private set
-
-    /** 0 at the normal pace, 1 at the top of a burst. */
-    var energy = 0f
         private set
 
     /** 0 while paused, 1 while playing. */
@@ -129,10 +139,9 @@ internal class AlbumRingSim(playing: Boolean = true) {
                 }
             }
         }
-        energy = (speed - 1f) / (RING_BURST_SPEED - 1f) * level
         val idle = 1f / RING_IDLE_SPIN_MS
         angle += dtMs * TAU * (idle + (speed / RING_SPIN_MS - idle) * level)
-        waveTime += dtMs / 1000f * (0.5f + 0.5f * level)
+        waveTime += dtMs / 1000f * (0.5f + (speed - 0.5f) * level)
     }
 }
 
@@ -153,9 +162,10 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 }
 
 /**
- * The ring around the album cover: complete ribbons of light that follow the cover's shape, gently
- * waved, turning clockwise. While the music plays they race round every few seconds; on a pause
- * they keep turning slowly. It draws inside the cover's footprint, so nothing around it moves.
+ * The ring around the album cover: complete ribbons of light that follow the cover's shape, each
+ * waved its own way, turning clockwise. While the music plays they race round every few seconds,
+ * keeping their shape; on a pause they keep turning slowly. It draws inside the cover's footprint,
+ * so nothing around it moves.
  */
 @Composable
 internal fun AnimatedAlbumRing(
@@ -186,7 +196,7 @@ internal fun AnimatedAlbumRing(
         val frame = tick.longValue
         val coverHalf = size.minDimension / 2f - strokeWidth.toPx() - gap.toPx()
         val coverCorner = if (round) coverHalf else coverHalf * 0.48f
-        drawAuroraRibbons(path, brush, coverHalf, coverCorner, sim.angle, sim.waveTime, sim.energy)
+        drawAuroraRibbons(path, brush, coverHalf, coverCorner, sim.angle, sim.waveTime)
     }
 }
 
@@ -198,13 +208,15 @@ private fun DrawScope.drawAuroraRibbons(
     coverCorner: Float,
     angle: Float,
     time: Float,
-    energy: Float,
 ) {
     val small = size.minDimension < RING_SMALL_SIDE.toPx()
     val unit = coverHalf / RING_COVER_SHARE
     val line = max(unit * RING_LINE * if (small) 1.5f else 1f, RING_LINE_MIN_WIDTH.toPx())
-    val wave = unit * RING_WAVE * (1f + 0.2f * energy)
-    val glow = 0.9f + 0.25f * energy
+    val wave = unit * RING_WAVE
+    val spread = if (small) 0.35f else 0.5f
+    // The finest wave would only smudge a small ring.
+    val shimmerShare = if (small) 0f else RING_SHIMMER_SHARE
+    val glow = 0.9f
     // On a circle the radius is the same all round, so the rounded square sums can be skipped.
     val circle = coverCorner >= coverHalf
     // Two wide faint passes under the fine line read as its glow. All ribbons share these.
@@ -214,15 +226,23 @@ private fun DrawScope.drawAuroraRibbons(
     for (k in 0 until if (small) 3 else RIBBONS.size) {
         val ribbon = RIBBONS[k]
         val turn = angle * ribbon.pace
-        val away = unit * (RING_MIDDLE + ribbon.offset * if (small) 0.7f else 1f)
-        val sway = ribbon.phase + 0.4f * sin(time * 0.4f + k)
+        val away = unit * (RING_MIDDLE + ribbon.offset * spread)
+        val sway = ribbon.phase + 0.6f * sin(time * 0.5f + k)
+        val ripple = k * 2f - time * (0.8f + k * 0.17f)
+        val shimmer = k + time * (1.1f + k * 0.13f)
+        // Each ribbon swells and settles on its own.
+        val swell = wave * (1f + 0.15f * sin(time * 0.7f + k * 1.7f))
         // How far this ribbon's colours have turned: it is drawn unturned, then rotated that much.
         val shift = (turn + k * 1.3f) % TAU
         path.rewind()
         for (i in 0 until RING_SAMPLES) {
             // The angle this sample will be at on screen, once rotated.
             val theta = TAU * i / RING_SAMPLES + shift
-            val offset = away + wave * sin(ribbon.lobes * (theta - turn) + sway)
+            val offset = away + swell * (
+                RING_LOBE_SHARE * sin(ribbon.lobes * (theta - turn) + sway) +
+                    RING_RIPPLE_SHARE * sin(ribbon.ripples * theta + ripple) +
+                    shimmerShare * sin(ribbon.shimmers * theta + shimmer)
+                )
             val r = if (circle) {
                 coverHalf + offset
             } else {
@@ -263,6 +283,6 @@ internal fun Modifier.auroraRing(colors: List<Color>, strokeWidth: Dp, gap: Dp):
         val now = seconds.floatValue
         val half = size.minDimension / 2f - strokeWidth.toPx() - gap.toPx()
         val angle = now * TAU * 1000f / RING_IDLE_SPIN_MS
-        drawAuroraRibbons(path, brush, half, half, angle, now * 0.5f, 0f)
+        drawAuroraRibbons(path, brush, half, half, angle, now * 0.5f)
     }
 }

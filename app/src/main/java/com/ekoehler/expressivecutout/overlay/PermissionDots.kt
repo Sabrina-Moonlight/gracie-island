@@ -66,8 +66,8 @@ private const val DEAFEN_CAMERA_SPACE_DP = 12f
 private const val STUCK_DEAFEN_TOUCH_FRACTION = 0.95f
 
 /** The deafen dot's two colours: green while the call is audible, red while it is deafened. */
-private val DEAFEN_OFF_COLOR = Color(0xFF19C337)
-private val DEAFEN_ON_COLOR = Color(0xFFE5484D)
+internal val DEAFEN_OFF_COLOR = Color(0xFF19C337)
+internal val DEAFEN_ON_COLOR = Color(0xFFE5484D)
 
 /**
  * The gap between the pill's icon and the first dot, as a fraction of the pill's height. Sized so
