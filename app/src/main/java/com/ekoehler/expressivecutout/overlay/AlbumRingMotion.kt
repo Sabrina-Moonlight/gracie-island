@@ -10,6 +10,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -52,20 +53,26 @@ private const val RING_SAMPLES = 40
  * swing and width in strokes, and for each one its lobes (whole numbers, so it closes), speed and start.
  */
 private const val RING_RIBBON_SAMPLES = 90
-private const val RING_RIBBON_WAVE = 0.5f
-private const val RING_RIBBON_WIDTH = 0.26f
+private const val RING_RIBBON_WAVE = 0.36f
+private const val RING_RIBBON_WIDTH = 0.3f
 
 /** On small rings the waves are sized as if the stroke were at least this thick, or they can't be seen. */
-private val RING_WAVE_MIN_STROKE = 2.8.dp
-private val RING_RIBBON_LOBES = intArrayOf(3, 4, 5, 3, 4, 2)
-private val RING_RIBBON_SPEEDS = floatArrayOf(2.2f, -1.7f, 1.4f, -2.4f, 1.9f, -1.2f)
-private val RING_RIBBON_PHASES = floatArrayOf(0f, 1.9f, 3.7f, 5.1f, 2.6f, 4.4f)
+private val RING_WAVE_MIN_STROKE = 2.dp
+private val RING_RIBBON_LOBES = intArrayOf(3, 4, 2)
+private val RING_RIBBON_SPEEDS = floatArrayOf(2.2f, -1.7f, 1.4f)
+private val RING_RIBBON_PHASES = floatArrayOf(0f, 1.9f, 3.7f)
 
 /** The two lines of the music ring are this thick while playing, as a share of the still ring. */
-private const val RING_LINE_SHARE = 0.9f
+private const val RING_LINE_SHARE = 1.1f
+
+/** The least thickness of those two lines, so they stand out from the waves on small rings. */
+private val RING_LINE_MIN_WIDTH = 2.3.dp
+
+/** How solid the circle joining the two lines is: faint, so the lines are what catches the eye. */
+private const val RING_TRACK_ALPHA = 0.25f
 
 /** The firm circle the waves play around: its width as a share of the still ring. */
-private const val RING_CORE_SHARE = 0.7f
+private const val RING_CORE_SHARE = 0.8f
 private const val RING_MAX_BALLS = 3
 
 /**
@@ -233,8 +240,8 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 }
 
 /**
- * The ring around the album cover while the music plays: the same waves of light as a notification's, and inside them two strokes that turn together along a firm circle, each a
- * fine point at its tail that thickens into a round head and stays on that circle,
+ * The ring around the album cover while the music plays: the same waves of light as a notification's, and inside them two strokes that turn together along a faint circle, each a
+ * fine point at its tail that thickens into a solid round head and stays on that circle,
  * with small balls now and then crossing the gap from the head of one stroke to the tail of the
  * other along the same circle, one side and then the other. Every few seconds the strokes race round, stretching
  * until they almost touch, then brake to the normal speed and shrink back.
@@ -290,8 +297,10 @@ private fun DrawScope.drawAlbumRing(
     // The ring's middle line sits this far from the cover's edge, as does the old still ring.
     val middle = gapPx + strokePx / 2f
     val level = sim.level
-    // Full width at rest, so the still ring closes as before; finer while playing.
-    val headRadius = strokePx / 2f * (1f - (1f - RING_LINE_SHARE) * level)
+    // Finer at rest, so the waves show around the still ring; the lines stand out while playing.
+    val restWidth = strokePx * RING_CORE_SHARE
+    val lineWidth = max(strokePx * RING_LINE_SHARE, RING_LINE_MIN_WIDTH.toPx())
+    val headRadius = (restWidth + (lineWidth - restWidth) * level) / 2f
     val sweep = sim.sweep
     val taper = RING_STILL_TAPER + (RING_TAIL_TAPER - RING_STILL_TAPER) * level
 
@@ -300,13 +309,22 @@ private fun DrawScope.drawAlbumRing(
         return Offset(centre.x + cos(theta) * r, centre.y + sin(theta) * r)
     }
 
-    // Half of the waves of light go behind the ring and half in front, so it sits inside them.
+    // The body of the aurora: the lines travel inside this band of light.
+    path.rewind()
+    for (i in 0..RING_RIBBON_SAMPLES) {
+        val p = point(TAU * i / RING_RIBBON_SAMPLES, middle)
+        if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+    }
+    path.close()
+    drawHalo(path, brush, strokePx)
+
+    // One wave of light goes behind the ring and the others in front, so it sits inside them.
     val time = sim.waveTime * AURORA_PACE
     fun waves(ribbons: IntRange) =
         drawRibbons(path, brush, time, strokePx, ribbons) { theta, offset ->
             point(theta, middle + offset)
         }
-    waves(0..2)
+    waves(0..0)
 
     if (level <= 0f) {
         // At rest: one plain ring, the same line the strokes close into, drawn in a single pass so
@@ -318,19 +336,20 @@ private fun DrawScope.drawAlbumRing(
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
-        drawPath(path, brush, style = Stroke(width = strokePx))
-        waves(3..5)
+        drawPath(path, brush, style = Stroke(width = restWidth))
+        drawPath(path, Color.White, alpha = 0.45f, style = Stroke(width = strokePx * 0.18f))
+        waves(1..2)
         return
     }
 
-    // The firm circle, which the two lines travel along.
+    // A faint circle, which the two lines travel along.
     path.rewind()
     for (i in 0..RING_RIBBON_SAMPLES) {
         val p = point(TAU * i / RING_RIBBON_SAMPLES, middle)
         if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
     }
     path.close()
-    drawPath(path, brush, alpha = 0.75f, style = Stroke(width = strokePx * RING_CORE_SHARE * 0.6f))
+    drawPath(path, brush, alpha = RING_TRACK_ALPHA, style = Stroke(width = strokePx * RING_CORE_SHARE * 0.6f))
 
     fun drawStroke(start: Float) {
         path.rewind()
@@ -350,14 +369,25 @@ private fun DrawScope.drawAlbumRing(
         }
         path.close()
         // A faint wide edge makes each line glow like the waves around it.
-        drawPath(path, brush, alpha = 0.22f * level, style = Stroke(width = strokePx * 0.5f))
+        drawPath(path, brush, alpha = 0.22f * level, style = Stroke(width = headRadius * 1.6f))
         drawPath(path, brush)
         drawCircle(brush, headRadius, point(start + sweep, middle))
+        // A thread of white light along each line, brighter towards its head.
+        for (i in 1..RING_SAMPLES) {
+            val t = i / RING_SAMPLES.toFloat()
+            drawLine(
+                color = Color.White,
+                start = point(start + (t - 1f / RING_SAMPLES) * sweep, middle),
+                end = point(start + t * sweep, middle),
+                strokeWidth = headRadius * 0.4f,
+                alpha = 0.45f * (t + (1f - t) * (1f - level)),
+            )
+        }
     }
 
     drawStroke(sim.angle)
     drawStroke(sim.angle + PI.toFloat())
-    waves(3..5)
+    waves(1..2)
 
     val ballShow = (1f - (sim.stretch - RING_STROKE_SWEEP) / RING_BALL_HIDE_STRETCH).coerceIn(0f, 1f)
     for (ball in sim.balls) {
@@ -368,11 +398,18 @@ private fun DrawScope.drawAlbumRing(
         val theta = start + sweep + (PI.toFloat() - sweep + RING_BALL_LANDING) * smooth(p)
         drawCircle(
             brush = brush,
-            radius = side * ball.radius * 0.8f,
+            radius = max(side * ball.radius * 0.8f, headRadius * 1.05f),
             center = point(theta, middle),
             alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
         )
     }
+}
+
+/** A soft wide glow along [path], the whole circle of a ring. */
+private fun DrawScope.drawHalo(path: Path, brush: Brush, strokePx: Float) {
+    val wavePx = max(strokePx, RING_WAVE_MIN_STROKE.toPx())
+    drawPath(path, brush, alpha = 0.1f, style = Stroke(width = wavePx * 2.6f))
+    drawPath(path, brush, alpha = 0.14f, style = Stroke(width = wavePx * 1.7f))
 }
 
 /** How far ribbon [k] sits from the ring's middle line at [theta], from -1.5 to 1.5. */
@@ -401,12 +438,12 @@ private fun DrawScope.drawRibbons(
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
-        // Every third ribbon is brighter and wider, which gives the bundle some depth.
+        // The first ribbon is brighter and wider, which gives the bundle some depth.
         val lead = k % 3 == 0
-        val alpha = if (lead) 0.65f else 0.42f
+        val alpha = if (lead) 0.4f else 0.28f
         val width = wavePx * RING_RIBBON_WIDTH * if (lead) 1.4f else 1f
         // A wide faint pass under the thin one reads as a glow.
-        drawPath(path, brush, alpha = alpha * 0.3f, style = Stroke(width = width * 3f))
+        drawPath(path, brush, alpha = alpha * 0.35f, style = Stroke(width = width * 3f))
         drawPath(path, brush, alpha = alpha, style = Stroke(width = width))
     }
 }
@@ -432,6 +469,9 @@ internal fun Modifier.auroraRing(colors: List<Color>, strokeWidth: Dp): Modifier
         val strokePx = strokeWidth.toPx()
         val middle = size.minDimension / 2f - strokePx / 2f
         val brush = ringBrush(colors, -now / AURORA_COLOR_TURN_S)
+        path.rewind()
+        path.addOval(Rect(center, middle))
+        drawHalo(path, brush, strokePx)
         drawRibbons(path, brush, now * AURORA_PACE, strokePx, ribbons = RING_RIBBON_LOBES.indices) { theta, offset ->
             Offset(center.x + cos(theta) * (middle + offset), center.y + sin(theta) * (middle + offset))
         }
