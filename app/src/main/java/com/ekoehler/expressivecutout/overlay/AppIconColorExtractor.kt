@@ -12,6 +12,8 @@ import android.util.LruCache
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.core.graphics.createBitmap
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * Extracts the primary branding color from an application's default launcher icon.
@@ -20,6 +22,8 @@ import androidx.core.graphics.createBitmap
 object AppIconColorExtractor {
     private val colorCache = LruCache<String, Int>(64)
     private val unavailablePackages = LruCache<String, Boolean>(64)
+    /** Palettes already read, so a cover is analysed once. Weak keys let the pictures be freed. */
+    private val coverPalettes: MutableMap<Bitmap, List<Color>> = Collections.synchronizedMap(WeakHashMap())
     private val packageNamePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
     /**
@@ -56,11 +60,12 @@ object AppIconColorExtractor {
         extractCoverPalette(cover).firstOrNull()
 
     /**
-     * Up to three main colours of a cover or photo, strongest first. A washed-out (pastel) picture
+     * Up to four main colours of a cover or photo, strongest first. A washed-out (pastel) picture
      * gets a second, more lenient pass before it is given up as grey. Empty when unreadable.
      */
     fun extractCoverPalette(cover: androidx.compose.ui.graphics.ImageBitmap): List<Color> = runCatching {
         val source = cover.asAndroidBitmap()
+        coverPalettes[source]?.let { return@runCatching it }
         // A hardware bitmap cannot be read pixel by pixel, so work on a small software copy.
         val soft: Bitmap = (
             if (source.config == Bitmap.Config.HARDWARE) {
@@ -70,9 +75,9 @@ object AppIconColorExtractor {
             }
             ) ?: return@runCatching emptyList<Color>()
         val small = Bitmap.createScaledBitmap(soft, 48, 48, true)
-        var colors = extractColors(small, MIN_SATURATION)
-        if (colors.singleOrNull() == NEUTRAL_COLOR) colors = extractColors(small, PASTEL_SATURATION)
-        colors.map { Color(it) }
+        var colors = extractColors(small, MIN_SATURATION, forCover = true)
+        if (colors.singleOrNull() == NEUTRAL_COLOR) colors = extractColors(small, PASTEL_SATURATION, forCover = true)
+        colors.map { Color(it) }.also { coverPalettes[source] = it }
     }.getOrDefault(emptyList())
 
     /**
@@ -112,7 +117,10 @@ object AppIconColorExtractor {
      * flat patch. Only the inscribed circle counts, which is what the round badge shows. A picture
      * with next to no colour (black and white logos and photos) gives a neutral light grey.
      */
-    private fun extractColors(bitmap: Bitmap, minSaturation: Float): List<Int> {
+    private fun extractColors(bitmap: Bitmap, minSaturation: Float, forCover: Boolean = false): List<Int> {
+        // A cover is judged more by how much of it a colour fills, and may give one colour more.
+        val maxColors = if (forCover) MAX_COVER_COLORS else MAX_COLORS
+        val extraShare = if (forCover) MIN_COVER_EXTRA_SHARE else MIN_EXTRA_SHARE
         val width = bitmap.width
         val height = bitmap.height
         val pixels = IntArray(width * height)
@@ -139,7 +147,7 @@ object AppIconColorExtractor {
                 if (hsv[1] < minSaturation || hsv[2] < MIN_VALUE) continue
                 colourful++
                 val bin = (hsv[0] / (360f / HUE_BINS)).toInt().coerceIn(0, HUE_BINS - 1)
-                val weight = hsv[1] * hsv[1] * hsv[2]
+                val weight = (if (forCover) hsv[1] else hsv[1] * hsv[1]) * hsv[2]
                 weights[bin] += weight
                 reds[bin] += AndroidColor.red(pixel) * weight
                 greens[bin] += AndroidColor.green(pixel) * weight
@@ -155,8 +163,8 @@ object AppIconColorExtractor {
         fun weightAround(bin: Int) = around(bin).fold(0f) { sum, i -> sum + weights[i] }
         val allWeight = weights.sum()
         val taken = BooleanArray(HUE_BINS)
-        val result = ArrayList<Int>(MAX_COLORS)
-        while (result.size < MAX_COLORS) {
+        val result = ArrayList<Int>(maxColors)
+        while (result.size < maxColors) {
             val best = (0 until HUE_BINS).filter { !taken[it] }.maxByOrNull { weightAround(it) } ?: break
             var total = 0f
             var r = 0f
@@ -170,7 +178,7 @@ object AppIconColorExtractor {
                 b += blues[i]
             }
             // A further colour has to hold a real share of the picture, not be a few stray pixels.
-            if (total <= 0f || (result.isNotEmpty() && total < allWeight * MIN_EXTRA_SHARE)) break
+            if (total <= 0f || (result.isNotEmpty() && total < allWeight * extraShare)) break
 
             // Too dark a colour vanishes against the black island, so lift it to a visible level.
             AndroidColor.RGBToHSV((r / total).toInt(), (g / total).toInt(), (b / total).toInt(), hsv)
@@ -188,6 +196,8 @@ object AppIconColorExtractor {
     private const val MAX_COLORS = 3
     private const val MIN_EXTRA_SHARE = 0.12f
     private const val HUE_SPREAD = 3
+    private const val MAX_COVER_COLORS = 4
+    private const val MIN_COVER_EXTRA_SHARE = 0.08f
     private const val MIN_VALUE = 0.2f
     private const val MIN_COLOURFUL_SHARE = 0.06f
     private const val MIN_RESULT_VALUE = 0.65f
