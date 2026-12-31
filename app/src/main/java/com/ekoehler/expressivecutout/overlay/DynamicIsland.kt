@@ -6234,8 +6234,8 @@ internal fun ContactPhoto(bitmap: ImageBitmap, size: Dp, modifier: Modifier = Mo
  * Album art, cropped to fill. Normally a rounded square; [circle] crops it to a full disc instead,
  * and [rotate] implies that while also spinning it ([ALBUM_SPIN_MS] per turn) while [playing],
  * freezing at its current angle when paused. A non-null [strokeColor] rings the cover, set apart
- * from it by a small gap. That ring is always [AnimatedAlbumRing]: it moves while [playing] and eases
- * into a still ring on a pause (and back on a resume) rather than swapping in a different one.
+ * from it by a small gap. That ring is always [AnimatedAlbumRing]: its lines turn while [playing] and ease
+ * into a closed ring on a pause (and back on a resume), while its waves of light never stop.
  *
  * [size] is the cover's ceiling rather than a promise. The expanded layout gives this a height budget
  * that shrinks as the track text and transport controls take their share, and because a `size()` is
