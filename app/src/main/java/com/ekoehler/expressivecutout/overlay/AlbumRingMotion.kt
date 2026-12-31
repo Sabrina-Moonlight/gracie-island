@@ -52,8 +52,11 @@ private const val RING_RIBBON_SAMPLES = 90
 private const val RING_RIBBON_WAVE = 0.28f
 private const val RING_RIBBON_WIDTH = 0.34f
 
-/** How much further than the main ribbon the strokes ripple, so they visibly ride the same wave. */
-private const val RING_STROKE_WAVE = 1.6f
+/**
+ * The wave size of the music ring, in strokes, for its lines and ribbons alike. Its stroke is
+ * thicker than the notification ring's, so this is smaller to keep it just as round.
+ */
+private const val RING_MUSIC_WAVE = 0.21f
 private const val RING_MAX_BALLS = 3
 
 /**
@@ -193,7 +196,7 @@ internal class AlbumRingSim(playing: Boolean = true) {
                 balls += Ball(
                     fromSecond = secondStrokeNext,
                     durationMs = RING_BALL_MIN_MS + Random.nextFloat() * RING_BALL_EXTRA_MS,
-                    radius = 0.036f + Random.nextFloat() * 0.008f,
+                    radius = 0.052f + Random.nextFloat() * 0.008f,
                 )
                 secondStrokeNext = !secondStrokeNext
             }
@@ -303,11 +306,13 @@ private fun DrawScope.drawAlbumRing(
     }
 
     // The waves of light go behind the strokes. They flatten and fade as the ring settles into a pause.
-    drawRibbons(path, brush, sim.waveTime, strokePx, level) { theta, offset -> point(theta, middle + offset) }
+    drawRibbons(path, brush, sim.waveTime, strokePx, level, RING_MUSIC_WAVE) { theta, offset ->
+        point(theta, middle + offset)
+    }
 
-    // The strokes are part of the waves of light: their middle line is the main ribbon, only wider.
+    // The strokes are part of the waves of light: their middle line is the main ribbon.
     fun strokeMiddle(theta: Float): Float =
-        middle + ribbonWave(theta, sim.waveTime, 0) * strokePx * RING_RIBBON_WAVE * RING_STROKE_WAVE * level
+        middle + ribbonWave(theta, sim.waveTime, 0) * strokePx * RING_MUSIC_WAVE * level
 
     fun drawStroke(start: Float) {
         path.rewind()
@@ -363,6 +368,7 @@ private fun DrawScope.drawRibbons(
     time: Float,
     strokePx: Float,
     level: Float,
+    waveSize: Float = RING_RIBBON_WAVE,
     point: (theta: Float, offset: Float) -> Offset,
 ) {
     for (k in 0 until RING_RIBBONS) {
@@ -370,7 +376,7 @@ private fun DrawScope.drawRibbons(
         for (i in 0 until RING_RIBBON_SAMPLES) {
             val theta = TAU * i / RING_RIBBON_SAMPLES
             val wave = ribbonWave(theta, time, k)
-            val p = point(theta, wave * strokePx * RING_RIBBON_WAVE * level)
+            val p = point(theta, wave * strokePx * waveSize * level)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
