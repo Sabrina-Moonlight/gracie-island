@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,25 +46,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ekoehler.expressivecutout.R
 import com.ekoehler.expressivecutout.data.AppLanguage
 import com.ekoehler.expressivecutout.data.AppLanguages
 import com.ekoehler.expressivecutout.system.AppLocale
 import com.ekoehler.expressivecutout.ui.AppViewModel
-import com.ekoehler.expressivecutout.ui.pageTransition
 import com.ekoehler.expressivecutout.ui.components.ExpressiveSegmentedRow
 import com.ekoehler.expressivecutout.ui.components.groupedShape
+import com.ekoehler.expressivecutout.ui.pageTransition
 import com.ekoehler.expressivecutout.ui.theme.AppTheme
 
 /** The screens reachable from the Profile tab. Hoisted to MainScreen, like [SettingsRoute]. */
@@ -198,7 +198,7 @@ private fun cardShape(first: Boolean = false, last: Boolean = false) = RoundedCo
 )
 
 /**
- * The app's identity at the top of the tab: Gracie's photo, the app name and the tagline.
+ * The app's identity at the top of the tab: the app icon, the app name and the tagline.
  */
 @Composable
 private fun AppHeader() {
@@ -208,13 +208,18 @@ private fun AppHeader() {
             .padding(top = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // The icon the manifest declares, so changing the app's icon changes this one too.
+        val context = LocalContext.current
+        val sizePx = with(LocalDensity.current) { 104.dp.roundToPx() }
+        val appIcon = remember(sizePx) {
+            context.applicationInfo.loadIcon(context.packageManager)
+                .toBitmap(sizePx, sizePx)
+                .asImageBitmap()
+        }
         Image(
-            painter = painterResource(R.drawable.gracie_avatar),
+            bitmap = appIcon,
             contentDescription = stringResource(R.string.app_icon_description),
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(104.dp)
-                .clip(CircleShape),
+            modifier = Modifier.size(104.dp),
         )
         Text(
             text = stringResource(R.string.app_name),

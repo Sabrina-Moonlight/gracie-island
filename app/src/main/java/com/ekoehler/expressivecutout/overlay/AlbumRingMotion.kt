@@ -46,17 +46,22 @@ private const val RING_TRANSITION_MS = 700f
 
 private const val RING_SAMPLES = 40
 
-/** The waves of light behind the strokes: how many, how finely drawn, and their size in strokes. */
-private const val RING_RIBBONS = 3
-private const val RING_RIBBON_SAMPLES = 90
-private const val RING_RIBBON_WAVE = 0.28f
-private const val RING_RIBBON_WIDTH = 0.34f
-
 /**
- * The wave size of the music ring, in strokes, for its lines and ribbons alike. Its stroke is
- * thicker than the notification ring's, so this is smaller to keep it just as round.
+ * The waves of light, the same for the notification and music rings: how finely each is drawn, their
+ * swing and width in strokes, and for each one its lobes (whole numbers, so it closes), speed and start.
  */
-private const val RING_MUSIC_WAVE = 0.21f
+private const val RING_RIBBON_SAMPLES = 90
+private const val RING_RIBBON_WAVE = 0.4f
+private const val RING_RIBBON_WIDTH = 0.24f
+private val RING_RIBBON_LOBES = intArrayOf(3, 4, 5, 3, 4, 2)
+private val RING_RIBBON_SPEEDS = floatArrayOf(2.2f, -1.7f, 1.4f, -2.4f, 1.9f, -1.2f)
+private val RING_RIBBON_PHASES = floatArrayOf(0f, 1.9f, 3.7f, 5.1f, 2.6f, 4.4f)
+
+/** The two lines of the music ring are this thick while playing, as a share of the still ring. */
+private const val RING_LINE_SHARE = 0.9f
+
+/** The firm circle the waves play around: its width as a share of the still ring. */
+private const val RING_CORE_SHARE = 0.7f
 private const val RING_MAX_BALLS = 3
 
 /**
@@ -95,11 +100,11 @@ private const val RING_BALL_MIN_LEVEL = 0.9f
 private const val RING_COLOR_DRIFT = 0.5f
 private val TAU = (2.0 * PI).toFloat()
 
-/** The notification ring's waves move at this share of the music's pace. */
-private const val AURORA_PACE = 0.35f
+/** The pace of the waves of light on both rings: slow, but clearly alive. */
+private const val AURORA_PACE = 0.6f
 
 /** Seconds the colours of the notification ring take to go once round. */
-private const val AURORA_COLOR_TURN_S = 25f
+private const val AURORA_COLOR_TURN_S = 16f
 
 /** 0 to 1 with a soft start and end; [x] outside that range is clamped to it. */
 private fun smooth(x: Float): Float {
@@ -224,10 +229,10 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 }
 
 /**
- * The ring around the album cover while the music plays: waves of light, and over them two strokes that turn together, each a
- * fine point at its tail that thickens into a round head and ripples along with the waves of light,
+ * The ring around the album cover while the music plays: the same waves of light as a notification's, and inside them two strokes that turn together along a firm circle, each a
+ * fine point at its tail that thickens into a round head and stays on that circle,
  * with small balls now and then crossing the gap from the head of one stroke to the tail of the
- * other along the same wave, one side and then the other. Every few seconds the strokes race round, stretching
+ * other along the same circle, one side and then the other. Every few seconds the strokes race round, stretching
  * until they almost touch, then brake to the normal speed and shrink back.
  * It takes the place the still ring has in [AlbumArt], inside the same footprint, so nothing around
  * it moves.
@@ -282,7 +287,8 @@ private fun DrawScope.drawAlbumRing(
     // The ring's middle line sits this far from the cover's edge, as does the old still ring.
     val middle = gapPx + strokePx / 2f
     val level = sim.level
-    val headRadius = strokePx / 2f
+    // Full width at rest, so the still ring closes as before; finer while playing.
+    val headRadius = strokePx / 2f * (1f - (1f - RING_LINE_SHARE) * level)
     val sweep = sim.sweep
     val taper = RING_STILL_TAPER + (RING_TAIL_TAPER - RING_STILL_TAPER) * level
 
@@ -305,14 +311,22 @@ private fun DrawScope.drawAlbumRing(
         return
     }
 
-    // The waves of light go behind the strokes. They flatten and fade as the ring settles into a pause.
-    drawRibbons(path, brush, sim.waveTime, strokePx, level, RING_MUSIC_WAVE) { theta, offset ->
-        point(theta, middle + offset)
-    }
+    // Half of the waves of light go behind the two lines and half in front, so the lines sit inside.
+    val time = sim.waveTime * AURORA_PACE
+    fun waves(ribbons: IntRange) =
+        drawRibbons(path, brush, time, strokePx, level, ribbons) { theta, offset ->
+            point(theta, middle + offset)
+        }
+    waves(0..2)
 
-    // The strokes are part of the waves of light: their middle line is the main ribbon.
-    fun strokeMiddle(theta: Float): Float =
-        middle + ribbonWave(theta, sim.waveTime, 0) * strokePx * RING_MUSIC_WAVE * level
+    // The firm circle, which the two lines travel along.
+    path.rewind()
+    for (i in 0..RING_RIBBON_SAMPLES) {
+        val p = point(TAU * i / RING_RIBBON_SAMPLES, middle)
+        if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+    }
+    path.close()
+    drawPath(path, brush, alpha = 0.75f, style = Stroke(width = strokePx * RING_CORE_SHARE * 0.6f))
 
     fun drawStroke(start: Float) {
         path.rewind()
@@ -320,23 +334,26 @@ private fun DrawScope.drawAlbumRing(
             val t = i / RING_SAMPLES.toFloat()
             val width = headRadius * min(1f, t / taper).pow(0.9f)
             val theta = start + t * sweep
-            val p = point(theta, strokeMiddle(theta) + width)
+            val p = point(theta, middle + width)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         for (i in RING_SAMPLES downTo 0) {
             val t = i / RING_SAMPLES.toFloat()
             val width = headRadius * min(1f, t / taper).pow(0.9f)
             val theta = start + t * sweep
-            val p = point(theta, strokeMiddle(theta) - width)
+            val p = point(theta, middle - width)
             path.lineTo(p.x, p.y)
         }
         path.close()
+        // A faint wide edge makes each line glow like the waves around it.
+        drawPath(path, brush, alpha = 0.22f * level, style = Stroke(width = strokePx * 0.5f))
         drawPath(path, brush)
-        drawCircle(brush, headRadius, point(start + sweep, strokeMiddle(start + sweep)))
+        drawCircle(brush, headRadius, point(start + sweep, middle))
     }
 
     drawStroke(sim.angle)
     drawStroke(sim.angle + PI.toFloat())
+    waves(3..5)
 
     val ballShow = (1f - (sim.stretch - RING_STROKE_SWEEP) / RING_BALL_HIDE_STRETCH).coerceIn(0f, 1f)
     for (ball in sim.balls) {
@@ -347,8 +364,8 @@ private fun DrawScope.drawAlbumRing(
         val theta = start + sweep + (PI.toFloat() - sweep + RING_BALL_LANDING) * smooth(p)
         drawCircle(
             brush = brush,
-            radius = side * ball.radius,
-            center = point(theta, strokeMiddle(theta)),
+            radius = side * ball.radius * 0.8f,
+            center = point(theta, middle),
             alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),
         )
     }
@@ -356,7 +373,8 @@ private fun DrawScope.drawAlbumRing(
 
 /** How far ribbon [k] sits from the ring's middle line at [theta], from -1.5 to 1.5. */
 private fun ribbonWave(theta: Float, time: Float, k: Int): Float =
-    sin(theta * (3 + k) + time * (2.2f - k * 1.7f)) + 0.5f * sin(theta * 2 - time * 1.3f + k * 2)
+    sin(theta * RING_RIBBON_LOBES[k] + time * RING_RIBBON_SPEEDS[k] + RING_RIBBON_PHASES[k]) +
+        0.5f * sin(theta * 2 - time * 1.3f + k * 2)
 
 /**
  * Soft ribbons of light rippling all the way round, each at its own pace. [point] gives the spot
@@ -368,20 +386,21 @@ private fun DrawScope.drawRibbons(
     time: Float,
     strokePx: Float,
     level: Float,
-    waveSize: Float = RING_RIBBON_WAVE,
+    ribbons: IntRange,
     point: (theta: Float, offset: Float) -> Offset,
 ) {
-    for (k in 0 until RING_RIBBONS) {
+    for (k in ribbons) {
         path.rewind()
         for (i in 0 until RING_RIBBON_SAMPLES) {
             val theta = TAU * i / RING_RIBBON_SAMPLES
-            val wave = ribbonWave(theta, time, k)
-            val p = point(theta, wave * strokePx * waveSize * level)
+            val p = point(theta, ribbonWave(theta, time, k) * strokePx * RING_RIBBON_WAVE * level)
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
-        val alpha = level * if (k == 0) 0.45f else 0.3f
-        val width = strokePx * RING_RIBBON_WIDTH * if (k == 0) 1.4f else 1f
+        // Every third ribbon is brighter and wider, which gives the bundle some depth.
+        val lead = k % 3 == 0
+        val alpha = level * if (lead) 0.42f else 0.26f
+        val width = strokePx * RING_RIBBON_WIDTH * if (lead) 1.4f else 1f
         // A wide faint pass under the thin one reads as a glow.
         drawPath(path, brush, alpha = alpha * 0.25f, style = Stroke(width = width * 3f))
         drawPath(path, brush, alpha = alpha, style = Stroke(width = width))
@@ -389,7 +408,7 @@ private fun DrawScope.drawRibbons(
 }
 
 /**
- * The ring of a notification's badge: only the waves of light, round the whole circle and moving
+ * The ring of a notification's badge: a firm circle with the waves of light round the whole circle and moving
  * slowly, inside the footprint a plain border of [strokeWidth] would take. It draws behind the
  * content and only asks for frames while the badge is in composition.
  */
@@ -409,8 +428,11 @@ internal fun Modifier.auroraRing(colors: List<Color>, strokeWidth: Dp): Modifier
         val strokePx = strokeWidth.toPx()
         val middle = size.minDimension / 2f - strokePx / 2f
         val brush = ringBrush(colors, -now / AURORA_COLOR_TURN_S)
-        drawRibbons(path, brush, now * AURORA_PACE, strokePx, level = 1f) { theta, offset ->
+        drawRibbons(path, brush, now * AURORA_PACE, strokePx, level = 1f, ribbons = RING_RIBBON_LOBES.indices) { theta, offset ->
             Offset(center.x + cos(theta) * (middle + offset), center.y + sin(theta) * (middle + offset))
         }
+        // The firm circle on top, so the shape reads at a glance.
+        drawCircle(brush, middle, style = Stroke(width = strokePx * RING_CORE_SHARE))
+        drawCircle(Color.White, middle, alpha = 0.45f, style = Stroke(width = strokePx * 0.18f))
     }
 }
