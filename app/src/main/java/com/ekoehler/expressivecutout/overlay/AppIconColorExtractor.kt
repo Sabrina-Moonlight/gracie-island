@@ -40,7 +40,7 @@ object AppIconColorExtractor {
             return null
         }
         val bitmap = drawableToBitmap(drawable, 48, 48)
-        val extractedInt = extractDominantColor(bitmap) ?: run {
+        val extractedInt = extractColors(bitmap, MIN_SATURATION).firstOrNull() ?: run {
             unavailablePackages.put(packageName, true)
             return null
         }
@@ -52,7 +52,14 @@ object AppIconColorExtractor {
      * The dominant colour of an album cover or photo, lifted so it stays readable as a thin ring on
      * a dark island. Null when the cover has no usable pixels.
      */
-    fun extractCoverColor(cover: androidx.compose.ui.graphics.ImageBitmap): Color? = runCatching {
+    fun extractCoverColor(cover: androidx.compose.ui.graphics.ImageBitmap): Color? =
+        extractCoverPalette(cover).firstOrNull()
+
+    /**
+     * Up to three main colours of a cover or photo, strongest first. A washed-out (pastel) picture
+     * gets a second, more lenient pass before it is given up as grey. Empty when unreadable.
+     */
+    fun extractCoverPalette(cover: androidx.compose.ui.graphics.ImageBitmap): List<Color> = runCatching {
         val source = cover.asAndroidBitmap()
         // A hardware bitmap cannot be read pixel by pixel, so work on a small software copy.
         val soft: Bitmap = (
@@ -61,10 +68,12 @@ object AppIconColorExtractor {
             } else {
                 source
             }
-            ) ?: return@runCatching null
+            ) ?: return@runCatching emptyList<Color>()
         val small = Bitmap.createScaledBitmap(soft, 48, 48, true)
-        extractDominantColor(small)?.let { Color(it) }
-    }.getOrNull()
+        var colors = extractColors(small, MIN_SATURATION)
+        if (colors.singleOrNull() == NEUTRAL_COLOR) colors = extractColors(small, PASTEL_SATURATION)
+        colors.map { Color(it) }
+    }.getOrDefault(emptyList())
 
     /**
      * Fetches the plain default launcher icon for an application, avoiding themed/dynamic icon tinting.
@@ -98,12 +107,12 @@ object AppIconColorExtractor {
     }
 
     /**
-     * The colour a person would name for a [Bitmap]: its strongest hue. Pixels are grouped by hue
+     * The colours a person would name for a [Bitmap]: its strongest hues, strongest first. Pixels are grouped by hue
      * rather than by exact shade, so a gradient or a shaded area adds up instead of losing to a small
      * flat patch. Only the inscribed circle counts, which is what the round badge shows. A picture
      * with next to no colour (black and white logos and photos) gives a neutral light grey.
      */
-    private fun extractDominantColor(bitmap: Bitmap): Int? {
+    private fun extractColors(bitmap: Bitmap, minSaturation: Float): List<Int> {
         val width = bitmap.width
         val height = bitmap.height
         val pixels = IntArray(width * height)
@@ -127,7 +136,7 @@ object AppIconColorExtractor {
                 if (AndroidColor.alpha(pixel) < 128) continue
                 visible++
                 AndroidColor.colorToHSV(pixel, hsv)
-                if (hsv[1] < MIN_SATURATION || hsv[2] < MIN_VALUE) continue
+                if (hsv[1] < minSaturation || hsv[2] < MIN_VALUE) continue
                 colourful++
                 val bin = (hsv[0] / (360f / HUE_BINS)).toInt().coerceIn(0, HUE_BINS - 1)
                 val weight = hsv[1] * hsv[1] * hsv[2]
@@ -138,31 +147,47 @@ object AppIconColorExtractor {
             }
         }
 
-        if (visible == 0) return null
-        if (colourful < visible * MIN_COLOURFUL_SHARE) return NEUTRAL_COLOR
+        if (visible == 0) return emptyList()
+        if (colourful < visible * MIN_COLOURFUL_SHARE) return listOf(NEUTRAL_COLOR)
 
         // A hue can straddle two bins, so each one is judged together with its two neighbours.
         fun around(bin: Int) = intArrayOf((bin + HUE_BINS - 1) % HUE_BINS, bin, (bin + 1) % HUE_BINS)
-        val best = (0 until HUE_BINS).maxBy { bin -> around(bin).fold(0f) { sum, i -> sum + weights[i] } }
-        var total = 0f
-        var r = 0f
-        var g = 0f
-        var b = 0f
-        for (i in around(best)) {
-            total += weights[i]
-            r += reds[i]
-            g += greens[i]
-            b += blues[i]
-        }
+        fun weightAround(bin: Int) = around(bin).fold(0f) { sum, i -> sum + weights[i] }
+        val allWeight = weights.sum()
+        val taken = BooleanArray(HUE_BINS)
+        val result = ArrayList<Int>(MAX_COLORS)
+        while (result.size < MAX_COLORS) {
+            val best = (0 until HUE_BINS).filter { !taken[it] }.maxByOrNull { weightAround(it) } ?: break
+            var total = 0f
+            var r = 0f
+            var g = 0f
+            var b = 0f
+            for (i in around(best)) {
+                if (taken[i]) continue
+                total += weights[i]
+                r += reds[i]
+                g += greens[i]
+                b += blues[i]
+            }
+            // A further colour has to hold a real share of the picture, not be a few stray pixels.
+            if (total <= 0f || (result.isNotEmpty() && total < allWeight * MIN_EXTRA_SHARE)) break
 
-        // Too dark a colour vanishes against the black island, so lift it to a visible level.
-        AndroidColor.RGBToHSV((r / total).toInt(), (g / total).toInt(), (b / total).toInt(), hsv)
-        if (hsv[2] < MIN_RESULT_VALUE) hsv[2] = MIN_RESULT_VALUE
-        return AndroidColor.HSVToColor(hsv)
+            // Too dark a colour vanishes against the black island, so lift it to a visible level.
+            AndroidColor.RGBToHSV((r / total).toInt(), (g / total).toInt(), (b / total).toInt(), hsv)
+            if (hsv[2] < MIN_RESULT_VALUE) hsv[2] = MIN_RESULT_VALUE
+            result += AndroidColor.HSVToColor(hsv)
+            // Keep the next pick clearly apart from this one.
+            for (step in -HUE_SPREAD..HUE_SPREAD) taken[(best + step + HUE_BINS) % HUE_BINS] = true
+        }
+        return result
     }
 
     private const val HUE_BINS = 36
     private const val MIN_SATURATION = 0.25f
+    private const val PASTEL_SATURATION = 0.12f
+    private const val MAX_COLORS = 3
+    private const val MIN_EXTRA_SHARE = 0.12f
+    private const val HUE_SPREAD = 3
     private const val MIN_VALUE = 0.2f
     private const val MIN_COLOURFUL_SHARE = 0.06f
     private const val MIN_RESULT_VALUE = 0.65f

@@ -8,6 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -26,8 +27,8 @@ import kotlin.random.Random
 /** Time one full turn of the two strokes takes. */
 private const val RING_SPIN_MS = 4500f
 
-/** How far round each stroke reaches (a quarter turn, so the two leave a half turn of gap). */
-private val RING_STROKE_SWEEP = (PI * 0.5).toFloat()
+/** How far round each stroke reaches; the rest of each half turn is the gap the balls hop in. */
+private val RING_STROKE_SWEEP = (PI * 0.62).toFloat()
 
 /** The stroke is a point at its tail and reaches full width this far along its length. */
 private const val RING_TAIL_TAPER = 0.65f
@@ -45,6 +46,12 @@ private const val RING_STILL_TAPER = 0.02f
 private const val RING_TRANSITION_MS = 700f
 
 private const val RING_SAMPLES = 40
+
+/** The waves of light behind the strokes: how many, how finely drawn, and their size in strokes. */
+private const val RING_RIBBONS = 3
+private const val RING_RIBBON_SAMPLES = 90
+private const val RING_RIBBON_WAVE = 0.28f
+private const val RING_RIBBON_WIDTH = 0.34f
 private const val RING_MAX_BALLS = 3
 
 /**
@@ -75,6 +82,8 @@ private const val RING_BALL_HIDE_STRETCH = 0.3f
  * strokes grow to close the ring, so the balls have to be gone before they could reach one.
  */
 private const val RING_BALL_MIN_LEVEL = 0.9f
+/** Turns of the colours for each turn of the strokes. */
+private const val RING_COLOR_DRIFT = 0.5f
 private val TAU = (2.0 * PI).toFloat()
 
 /** 0 to 1 with a soft start and end; [x] outside that range is clamped to it. */
@@ -95,6 +104,9 @@ internal class AlbumRingSim(playing: Boolean = true) {
 
     /** Where the first stroke's tail is, in radians. The second one sits half a turn behind it. */
     var angle = 0f
+        private set
+    /** Seconds of motion so far, which is what the waves of light move by. */
+    var waveTime = 0f
         private set
     val balls = ArrayList<Ball>()
     private var nextBallInMs = 300f
@@ -160,6 +172,7 @@ internal class AlbumRingSim(playing: Boolean = true) {
         val turn = dtMs / RING_SPIN_MS * TAU * speed * level + catchUp
         stretch = newStretch
         angle += turn
+        waveTime += dtMs / 1000f * level
 
         // New balls only hop once the ring is moving at full pace again, and wait out a burst.
         if (level >= 0.95f) nextBallInMs -= dtMs
@@ -204,7 +217,7 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 }
 
 /**
- * The ring around the album cover while the music plays: two strokes that turn together, each a
+ * The ring around the album cover while the music plays: waves of light, and over them two strokes that turn together, each a
  * fine point at its tail that thickens into a round head and slides a little towards the cover,
  * with small balls now and then hopping out of the middle of the empty stretches of the ring and
  * back into them, one side and then the other. Every few seconds the strokes race round, stretching
@@ -215,7 +228,7 @@ internal fun roundedSquareRadius(theta: Float, half: Float, corner: Float): Floa
 @Composable
 internal fun AnimatedAlbumRing(
     sim: AlbumRingSim,
-    color: Color,
+    colors: List<Color>,
     round: Boolean,
     strokeWidth: Dp,
     gap: Dp,
@@ -240,14 +253,16 @@ internal fun AnimatedAlbumRing(
         // Read so each frame redraws the ring without recomposing anything.
         @Suppress("UNUSED_VARIABLE")
         val frame = tick.longValue
-        drawAlbumRing(sim, path, color, round, strokeWidth.toPx(), gap.toPx())
+        // The colours drift slowly against the strokes, and hold still along with them.
+        val brush = ringBrush(colors, -sim.angle / TAU * RING_COLOR_DRIFT)
+        drawAlbumRing(sim, path, brush, round, strokeWidth.toPx(), gap.toPx())
     }
 }
 
 private fun DrawScope.drawAlbumRing(
     sim: AlbumRingSim,
     path: Path,
-    color: Color,
+    brush: Brush,
     round: Boolean,
     strokePx: Float,
     gapPx: Float,
@@ -280,8 +295,28 @@ private fun DrawScope.drawAlbumRing(
             if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
         }
         path.close()
-        drawPath(path, color, style = Stroke(width = strokePx))
+        drawPath(path, brush, style = Stroke(width = strokePx))
         return
+    }
+
+    // Soft ribbons of light rippling at their own pace, behind the strokes. They flatten and fade
+    // as the ring settles into a pause.
+    val time = sim.waveTime
+    for (k in 0 until RING_RIBBONS) {
+        path.rewind()
+        for (i in 0 until RING_RIBBON_SAMPLES) {
+            val theta = TAU * i / RING_RIBBON_SAMPLES
+            val wave = sin(theta * (3 + k) + time * (2.2f - k * 1.7f)) +
+                0.5f * sin(theta * 2 - time * 1.3f + k * 2)
+            val p = point(theta, middle + wave * strokePx * RING_RIBBON_WAVE * level)
+            if (i == 0) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+        }
+        path.close()
+        val alpha = level * if (k == 0) 0.45f else 0.3f
+        val width = strokePx * RING_RIBBON_WIDTH * if (k == 0) 1.4f else 1f
+        // A wide faint pass under the thin one reads as a glow.
+        drawPath(path, brush, alpha = alpha * 0.25f, style = Stroke(width = width * 3f))
+        drawPath(path, brush, alpha = alpha, style = Stroke(width = width))
     }
 
     fun drawStroke(start: Float) {
@@ -299,8 +334,8 @@ private fun DrawScope.drawAlbumRing(
             path.lineTo(p.x, p.y)
         }
         path.close()
-        drawPath(path, color)
-        drawCircle(color, headRadius, point(start + sweep, middle - drift))
+        drawPath(path, brush)
+        drawCircle(brush, headRadius, point(start + sweep, middle - drift))
     }
 
     drawStroke(sim.angle)
@@ -312,7 +347,7 @@ private fun DrawScope.drawAlbumRing(
         val hop = 4f * p * (1f - p)
         val fade = min(1f, min(p / 0.12f, (1f - p) / 0.12f)).coerceAtLeast(0f)
         drawCircle(
-            color = color,
+            brush = brush,
             radius = side * ball.radius * (1f + 0.25f * hop),
             center = point(ball.angle, middle + ball.height * side * hop),
             alpha = fade * ballShow * ((level - RING_BALL_MIN_LEVEL) / (1f - RING_BALL_MIN_LEVEL)).coerceIn(0f, 1f),

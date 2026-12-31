@@ -127,6 +127,8 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.BlendMode
@@ -2906,6 +2908,8 @@ internal fun EventBadge(
             circle = event.media?.circleCover == true,
             playing = nowPlaying?.isPlaying == true,
             strokeColor = albumArtStrokeFor(event),
+            // A colour the user picked stays plain; an automatic ring takes the cover's colours.
+            gradient = event.media?.albumArtStrokeColor.let { it == null || it is CutoutColor.AppIcon },
         )
 
         callPhoto != null -> ContactPhoto(bitmap = callPhoto, size = badgeSize, modifier = modifier)
@@ -3056,9 +3060,21 @@ private fun CollapsedContent(
             (!isStickToCamera || event.showsTextWhenStuck)
         ) {
             event.trailingText?.let { trailingText ->
+                // A notification's trailing text is its app's count: it wears the ring's gradient.
+                val countBrush = if (event.notificationKey != null && event.call == null && event.media == null) {
+                    Brush.linearGradient(eventRingStops(event))
+                } else {
+                    null
+                }
                 Text(
                     text = trailingText,
-                    color = event.colorOverride?.resolve() ?: event.trailingTextColor ?: LocalContentColor.current,
+                    color = if (countBrush != null) {
+                        Color.Unspecified
+                    } else {
+                        event.colorOverride?.resolve() ?: event.trailingTextColor ?: LocalContentColor.current
+                    },
+                    style = countBrush?.let { LocalTextStyle.current.merge(TextStyle(brush = it)) }
+                        ?: LocalTextStyle.current,
                     fontSize = (heightDp * 0.34f).sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -6237,6 +6253,8 @@ internal fun AlbumArt(
     playing: Boolean = false,
     /** Colour of the ring drawn around the cover, or null to leave it bare. */
     strokeColor: Color? = null,
+    /** Whether the ring blends the cover's main colours instead of using [strokeColor] alone. */
+    gradient: Boolean = false,
 ) {
     val round = circle || rotate
     val angle = remember { Animatable(0f) }
@@ -6267,6 +6285,16 @@ internal fun AlbumArt(
     val targetPx = (coverPx + 63) / 64 * 64
     val cover = remember(bitmap, targetPx) { bitmap.downscaledTo(targetPx) }
 
+    val ringStops = remember(bitmap, strokeColor, gradient) {
+        if (strokeColor == null) {
+            emptyList()
+        } else if (!gradient) {
+            listOf(strokeColor)
+        } else {
+            ringGradientStops(AppIconColorExtractor.extractCoverPalette(bitmap).ifEmpty { listOf(strokeColor) })
+        }
+    }
+
     Box(
         modifier = modifier
             .sizeIn(maxWidth = size, maxHeight = size)
@@ -6277,7 +6305,7 @@ internal fun AlbumArt(
             // The ring draws inside this same footprint, so neither playing nor pausing shifts the cover.
             AnimatedAlbumRing(
                 sim = ringSim,
-                color = strokeColor,
+                colors = ringStops,
                 round = round,
                 strokeWidth = strokeWidth,
                 gap = gap,
@@ -6302,6 +6330,19 @@ internal fun AlbumArt(
 /** Circle for a round (spinning or circle-cropped) cover, else a rounded square whose radius scales with [size]. */
 private fun albumArtShape(round: Boolean, size: Dp) =
     if (round) CircleShape else RoundedCornerShape(size * 0.24f)
+
+/** The colours of [event]'s badge ring: those of its picture, else soft shades of its own colour. */
+@Composable
+private fun eventRingStops(event: IslandEvent): List<Color> {
+    val picture = (event.icon as? IslandIcon.Raster)?.takeIf { !it.tint }?.bitmap
+    val pictureColors = remember(picture) {
+        picture?.let { AppIconColorExtractor.extractCoverPalette(it) }.orEmpty()
+    }
+    val eventColor = event.primaryColor()
+    return remember(pictureColors, eventColor) {
+        ringGradientStops(pictureColors.ifEmpty { listOf(eventColor) })
+    }
+}
 
 @Composable
 internal fun IconBadge(
@@ -6354,13 +6395,11 @@ internal fun IconBadge(
     val ringGap = if (event.badgeRing) badgeSize * ALBUM_STROKE_GAP_FRACTION else 0.dp
     // A badge showing a picture of its own (a contact, a cover, an app icon) is ringed in that
     // picture's colour; a tinted glyph has none, so it keeps the event's.
-    val picture = (event.icon as? IslandIcon.Raster)?.takeIf { event.badgeRing && !it.tint }?.bitmap
-    val pictureColor = remember(picture) { picture?.let { AppIconColorExtractor.extractCoverColor(it) } }
-    val ringColor = pictureColor ?: event.primaryColor()
+    val ringStops = eventRingStops(event)
     Box(
         modifier = modifier
             .size(badgeSize)
-            .then(if (event.badgeRing) Modifier.border(ringWidth, ringColor, CircleShape) else Modifier)
+            .then(if (event.badgeRing) Modifier.border(ringWidth, ringBrush(ringStops), CircleShape) else Modifier)
             .padding(ringWidth + ringGap)
             .clip(CircleShape)
             .background(badgeColor),
