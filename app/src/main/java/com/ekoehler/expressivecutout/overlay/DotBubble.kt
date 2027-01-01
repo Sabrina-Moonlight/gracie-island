@@ -7,6 +7,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Headset
+import androidx.compose.material.icons.rounded.HeadsetOff
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,15 +25,17 @@ import com.ekoehler.expressivecutout.data.PermissionDotColors
 import com.ekoehler.expressivecutout.system.PermissionUsage
 import kotlin.math.ceil
 
-/** The narrowest the microphone's (deafen) tap area gets inside the bubble. */
-private const val BUBBLE_MIC_SLOT_MIN_DP = 40
+/** The deafen button's tap width, circle and headset mark, as fractions of the bubble's height. */
+private const val BUBBLE_MIC_SLOT_FRACTION = 0.75f
+private const val BUBBLE_MIC_CIRCLE_FRACTION = 0.65f
+private const val BUBBLE_MIC_ICON_FRACTION = 0.42f
 
 /** A dot's size, a camera or location slot and the end padding, as fractions of the bubble's height. */
 private const val BUBBLE_DOT_FRACTION = 0.20f
 private const val BUBBLE_DOT_SLOT_FRACTION = 0.34f
 private const val BUBBLE_PADDING_FRACTION = 0.20f
 
-private fun micSlotDp(heightDp: Int): Int = maxOf(BUBBLE_MIC_SLOT_MIN_DP, heightDp)
+private fun micSlotDp(heightDp: Int): Int = ceil(heightDp * BUBBLE_MIC_SLOT_FRACTION).toInt()
 
 /**
  * The width of the bubble that holds the lit dots, beside the parked event's badge when [hasBadge].
@@ -102,7 +108,20 @@ private fun DeafenSlot(heightDp: Int, deafened: Boolean, onToggle: () -> Unit) {
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Dot(if (deafened) DEAFEN_ON_COLOR else DEAFEN_OFF_COLOR, heightDp)
+        Box(
+            modifier = Modifier
+                .size((heightDp * BUBBLE_MIC_CIRCLE_FRACTION).dp)
+                .clip(CircleShape)
+                .background(if (deafened) DEAFEN_ON_COLOR else DEAFEN_OFF_COLOR),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (deafened) Icons.Rounded.HeadsetOff else Icons.Rounded.Headset,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size((heightDp * BUBBLE_MIC_ICON_FRACTION).dp),
+            )
+        }
     }
 }
 
