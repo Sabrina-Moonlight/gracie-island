@@ -47,29 +47,37 @@ private const val RING_BURST_SPEED = 5.5f
 private val TAU = (2.0 * PI).toFloat()
 
 /**
- * One ribbon of light: how many waves it makes round the ring (a whole number, so it closes), where
- * they start, its pace and its strength. All ribbons share one middle line, so they cross each other
- * and form the circle between them while each wave still reads on its own.
+ * One ribbon of light: three waves of different lengths (whole numbers, so it closes) mixed into a
+ * shape of its own, where they start, its pace, its strength and how far it sits from the ring's
+ * middle line.
  */
 private class Ribbon(
     val lobes: Int,
+    val ripples: Int,
+    val shimmers: Int,
     val phase: Float,
     val pace: Float,
     val alpha: Float,
+    val offset: Float,
 )
 
 private val RIBBONS = arrayOf(
-    Ribbon(6, 0f, 1f, 1f),
-    Ribbon(8, 2.1f, 0.72f, 0.9f),
-    Ribbon(7, 4.2f, 1.25f, 0.9f),
-    Ribbon(9, 1.1f, 0.86f, 0.8f),
-    Ribbon(5, 3.3f, 1.13f, 0.8f),
+    Ribbon(3, 5, 8, 0f, 1f, 0.95f, 0f),
+    Ribbon(4, 7, 9, 1.9f, 0.72f, 0.8f, 0.012f),
+    Ribbon(2, 5, 7, 3.7f, 1.25f, 0.8f, -0.012f),
+    Ribbon(5, 6, 11, 5.1f, 0.86f, 0.55f, 0.022f),
+    Ribbon(3, 4, 10, 2.6f, 1.13f, 0.6f, -0.02f),
 )
+
+/** How much each of a ribbon's three waves adds to its shape; together they make one. */
+private const val RING_LOBE_SHARE = 0.6f
+private const val RING_RIPPLE_SHARE = 0.28f
+private const val RING_SHIMMER_SHARE = 0.12f
 
 /** Every size below is a share of a unit in which the picture's half side is this much. */
 private const val RING_COVER_SHARE = 0.33f
 private const val RING_MIDDLE = 0.055f
-private const val RING_WAVE = 0.032f
+private const val RING_WAVE = 0.023f
 private const val RING_LINE = 0.0105f
 
 /** Rings narrower than this draw fewer, thicker ribbons, or they turn into a smudge. */
@@ -205,15 +213,23 @@ private fun DrawScope.drawAuroraRibbons(
     val unit = coverHalf / RING_COVER_SHARE
     val line = max(unit * RING_LINE * if (small) 1.5f else 1f, RING_LINE_MIN_WIDTH.toPx())
     val wave = unit * RING_WAVE
+    val spread = if (small) 0.35f else 0.5f
+    // The finest wave would only smudge a small ring.
+    val shimmerShare = if (small) 0f else RING_SHIMMER_SHARE
+    val glow = 0.9f
     // On a circle the radius is the same all round, so the rounded square sums can be skipped.
     val circle = coverCorner >= coverHalf
-    // No wide passes for a glow: they blur the waves into each other.
+    // Two wide faint passes under the fine line read as its glow. All ribbons share these.
+    val wide = Stroke(width = line * 6.6f)
+    val soft = Stroke(width = line * 2.9f)
     val fine = Stroke(width = line)
-    for (k in 0 until if (small) 4 else RIBBONS.size) {
+    for (k in 0 until if (small) 3 else RIBBONS.size) {
         val ribbon = RIBBONS[k]
         val turn = angle * ribbon.pace
-        val away = unit * RING_MIDDLE
+        val away = unit * (RING_MIDDLE + ribbon.offset * spread)
         val sway = ribbon.phase + 0.6f * sin(time * 0.5f + k)
+        val ripple = k * 2f - time * (0.8f + k * 0.17f)
+        val shimmer = k + time * (1.1f + k * 0.13f)
         // Each ribbon swells and settles on its own.
         val swell = wave * (1f + 0.15f * sin(time * 0.7f + k * 1.7f))
         // How far this ribbon's colours have turned: it is drawn unturned, then rotated that much.
@@ -222,7 +238,11 @@ private fun DrawScope.drawAuroraRibbons(
         for (i in 0 until RING_SAMPLES) {
             // The angle this sample will be at on screen, once rotated.
             val theta = TAU * i / RING_SAMPLES + shift
-            val offset = away + swell * sin(ribbon.lobes * (theta - turn) + sway)
+            val offset = away + swell * (
+                RING_LOBE_SHARE * sin(ribbon.lobes * (theta - turn) + sway) +
+                    RING_RIPPLE_SHARE * sin(ribbon.ripples * theta + ripple) +
+                    shimmerShare * sin(ribbon.shimmers * theta + shimmer)
+                )
             val r = if (circle) {
                 coverHalf + offset
             } else {
@@ -233,8 +253,11 @@ private fun DrawScope.drawAuroraRibbons(
             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         path.close()
+        val alpha = ribbon.alpha * glow
         rotate(shift * 360f / TAU) {
-            drawPath(path, brush, alpha = ribbon.alpha, style = fine)
+            drawPath(path, brush, alpha = min(1f, alpha * 0.07f), style = wide)
+            drawPath(path, brush, alpha = min(1f, alpha * 0.2f), style = soft)
+            drawPath(path, brush, alpha = min(1f, alpha), style = fine)
         }
     }
 }
