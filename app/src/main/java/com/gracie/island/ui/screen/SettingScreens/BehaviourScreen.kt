@@ -275,7 +275,7 @@ internal fun BehaviourScreen(
             onCheckedChange = viewModel::setAlertOnNotification,
         )
         SettingsToggleCard(
-            shape = groupedShape(),
+            shape = groupedShape(isFirst = false, isLast = false),
             title = stringResource(R.string.behaviour_cooldown_title),
             description = stringResource(R.string.behaviour_cooldown_desc),
             checked = behaviour.notificationCooldown,
