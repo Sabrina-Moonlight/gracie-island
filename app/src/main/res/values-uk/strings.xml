@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Expressive Cutout</string>
-    <string name="accessibility_service_label">Накладка Expressive Cutout</string>
+    <string name="app_name">Gracie\'s Island</string>
+    <string name="accessibility_service_label">Накладка Gracie\'s Island</string>
     <string name="accessibility_service_description">Малює невеликий динамічний острів над вирізом камери, щоб показувати сповіщення та системні події. Служба бачить лише те, який застосунок на передньому плані. Нічого з прочитаного не зберігається й нікуди не надсилається — застосунок не має доступу до інтернету.</string>
-    <string name="notification_service_label">Сповіщення Expressive Cutout</string>
+    <string name="notification_service_label">Сповіщення Gracie\'s Island</string>
 
     <!-- System event labels shown inside the island -->
     <string name="event_charging_started">Заряджання</string>
@@ -66,7 +66,7 @@
     <string name="tile_timer_desc">Показувати на вирізі зворотний відлік таймера</string>
 
     <!-- Setup screen -->
-    <string name="setup_title">Expressive Cutout</string>
+    <string name="setup_title">Gracie\'s Island</string>
     <string name="perm_notifications_title">Доступ до сповіщень</string>
     <string name="perm_notifications_desc">Дозволяє острову дублювати вхідні сповіщення застосунків.</string>
     <string name="perm_accessibility_title">Доступ до накладання</string>
@@ -375,7 +375,7 @@
     <string name="shizuku_not_running_title">Shizuku не запущено</string>
     <string name="shizuku_not_running_desc">Запустіть його із застосунку Shizuku й поверніться сюди. Він зупиняється після кожного перезавантаження.</string>
     <string name="shizuku_permission_title">Надати доступ Shizuku</string>
-    <string name="shizuku_permission_desc">Торкніться, щоб дозволити Expressive Cutout використовувати Shizuku.</string>
+    <string name="shizuku_permission_desc">Торкніться, щоб дозволити Gracie\'s Island використовувати Shizuku.</string>
     <string name="perm_phone_state_title">Стан телефону</string>
     <string name="perm_phone_state_desc">Необов’язково. Закриває плитку телефону щойно дзвінок завершується.</string>
     <string name="perm_shizuku_title">Shizuku</string>
@@ -734,34 +734,19 @@
     <string name="profile_testing_title">Тестові тригери</string>
     <string name="profile_testing_subtitle">Випробуйте свій динамічний острів</string>
     <string name="permission_details_optional">Необов’язково</string>
-    <string name="permission_details_intro">Expressive Cutout малює острів поверх вашого екрана, тому просить кілька дозволів, що виглядають чутливими. Ось точно, для чого використовується кожен із них — список нижче є всім маніфестом, нічого не пропущено. Усе відбувається на вашому пристрої: застосунок узагалі не має дозволу на інтернет, тож нічого не може бути завантажено, а аналітики чи відстеження немає жодного виду.</string>
+    <string name="permission_details_intro">Gracie\'s Island малює острів поверх вашого екрана, тому просить кілька дозволів, що виглядають чутливими. Ось точно, для чого використовується кожен із них — список нижче є всім маніфестом, нічого не пропущено. Усе відбувається на вашому пристрої: застосунок узагалі не має дозволу на інтернет, тож нічого не може бути завантажено, а аналітики чи відстеження немає жодного виду.</string>
     <string name="permission_details_uses">Для чого використовується</string>
     <string name="permission_details_footer_title">Перевірте самі</string>
     <string name="permission_details_footer">Застосунок повністю з відкритим кодом. Кожен дозвіл вище оголошено в маніфесті, а код, що його використовує, можна прочитати на GitHub — зокрема переконатися, що мережеві виклики не виконуються ніколи.</string>
-    <string name="profile_github_title">Відкрити репозиторій GitHub</string>
-    <string name="profile_github_subtitle">Переглянути вихідний код і випуски</string>
-    <string name="profile_github_project_url">https://github.com/EvanKoe/expressive-cutout</string>
-    <string name="profile_github_url">https://github.com/EvanKoe</string>
-    <string name="profile_linkedin_url">https://www.linkedin.com/in/evan-koehler-it/</string>
-    <string name="profile_reddit_url">https://www.reddit.com/r/ExpressiveByEvan</string>
-    <string name="edroid_github_url">https://github.com/EvanKoe/E-Droid/</string>
     <string name="app_tagline">Офлайновий динамічний острів у дусі Material Expressive від Google</string>
-    <string name="app_icon_description">Значок Expressive Cutout</string>
-    <string name="dev_card_author">Expressive By Evan</string>
-    <string name="dev_card_github">Переглянути на GitHub</string>
-    <string name="dev_card_linkedin">LinkedIn</string>
-    <string name="dev_card_reddit">Reddit</string>
-    <string name="dev_card_avatar">Фото розробника</string>
-    <string name="profile_coffee_title">Пригостити кавою</string>
-    <string name="profile_coffee_subtitle">Підтримати розробника</string>
-    <string name="profile_coffee_url">https://buymeacoffee.com/evankoe</string>
+    <string name="app_icon_description">Значок Gracie\'s Island</string>
     <string name="theme_system">Системна</string>
     <string name="theme_light">Світла</string>
     <string name="theme_dark">Темна</string>
     <string name="export_to_path">Налаштування збережено в</string>
     <string name="export_failed">Не вдалося експортувати</string>
     <string name="import_success">Налаштування імпортовано</string>
-    <string name="import_invalid">Це не файл налаштувань Expressive Cutout</string>
+    <string name="import_invalid">Це не файл налаштувань Gracie\'s Island</string>
     <string name="import_failed">Не вдалося імпортувати</string>
     <string name="bgColor_oled_title">Використовувати OLED-чорний</string>
     <string name="bgColor_oled_desc">Використовувати чистий чорний для меншого споживання на OLED-екранах</string>
@@ -790,8 +775,6 @@
     <string name="width">Ширина</string>
     <string name="size">Розмір</string>
     <string name="height">Висота</string>
-    <string name="edroid_title">Відкрийте E-Droid</string>
-    <string name="edroid_desc">Відкрийте E-Droid — ваш новий клієнт F-Droid у стилі Material Expressive</string>
     <string name="hotspot_count_title">Показувати підключені пристрої</string>
     <string name="hotspot_count_desc">Показувати, скільки пристроїв підключено до вашої точки доступу, і перелічувати їх, коли подію розгорнуто</string>
     <string name="requires_shizuku_access">Потрібен доступ Shizuku</string>
@@ -805,4 +788,8 @@
         <item quantity="many">%d завантажень</item>
         <item quantity="other">%d завантаження</item>
     </plurals>
+    <string name="reply_cancel">Скасувати відповідь</string>
+    <string name="reply_send">Надіслати відповідь</string>
+    <string name="preview_notification_icon">Значок сповіщення</string>
+    <string name="preview_system_icon">Системний значок</string>
 </resources>

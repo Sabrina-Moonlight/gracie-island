@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.ekoehler.expressivecutout"
+    namespace = "com.gracie.island"
     compileSdk = 35
 
     defaultConfig {

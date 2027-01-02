@@ -1,9 +1,9 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-  <string name="app_name">Expressive Cutout</string>
-  <string name="accessibility_service_label">Expressive Cutout 悬浮窗</string>
+  <string name="app_name">Gracie\'s Island</string>
+  <string name="accessibility_service_label">Gracie\'s Island 悬浮窗</string>
   <string name="accessibility_service_description">在摄像头挖孔周围显示小型灵动岛，用于展示通知和系统事件。仅会读取当前位于前台的应用，不会存储或发送所读取的信息。本应用没有联网权限。</string>
-  <string name="notification_service_label">Expressive Cutout 通知</string>
+  <string name="notification_service_label">Gracie\'s Island 通知</string>
   <string name="event_charging_started">正在充电</string>
   <string name="event_charging_stopped">已拔下充电器</string>
   <string name="event_charging_complete">电量已充满</string>
@@ -61,7 +61,7 @@
   <string name="tile_phone_desc">显示当前通话、来电联系人及控制按钮</string>
   <string name="tile_timer">计时器</string>
   <string name="tile_timer_desc">在灵动岛上显示正在运行的倒计时</string>
-  <string name="setup_title">Expressive Cutout</string>
+  <string name="setup_title">Gracie\'s Island</string>
   <string name="perm_notifications_title">通知使用权</string>
   <string name="perm_notifications_desc">允许灵动岛显示应用收到的通知。</string>
   <string name="perm_accessibility_title">悬浮窗权限</string>
@@ -344,7 +344,7 @@
   <string name="shizuku_not_running_title">Shizuku 未运行</string>
   <string name="shizuku_not_running_desc">请先在 Shizuku 应用中启动服务，然后返回。每次设备重启后都需要重新启动。</string>
   <string name="shizuku_permission_title">授予 Shizuku 使用权限</string>
-  <string name="shizuku_permission_desc">点按以允许 Expressive Cutout 使用 Shizuku。</string>
+  <string name="shizuku_permission_desc">点按以允许 Gracie\'s Island 使用 Shizuku。</string>
   <string name="perm_phone_state_title">电话状态</string>
   <string name="perm_phone_state_desc">可选。通话结束时立即关闭电话卡片。</string>
   <string name="perm_shizuku_title">Shizuku</string>
@@ -678,34 +678,19 @@
   <string name="profile_testing_title">测试触发器</string>
   <string name="profile_testing_subtitle">试用你的灵动岛</string>
   <string name="permission_details_optional">可选</string>
-  <string name="permission_details_intro">Expressive Cutout 会在屏幕上绘制灵动岛，因此需要一些看起来较为敏感的权限。以下详细说明每项权限的用途，并列出清单文件中的全部权限，没有遗漏。所有处理都在你的设备上完成：本应用完全没有联网权限，无法上传任何信息，也不包含任何分析或跟踪功能。</string>
+  <string name="permission_details_intro">Gracie\'s Island 会在屏幕上绘制灵动岛，因此需要一些看起来较为敏感的权限。以下详细说明每项权限的用途，并列出清单文件中的全部权限，没有遗漏。所有处理都在你的设备上完成：本应用完全没有联网权限，无法上传任何信息，也不包含任何分析或跟踪功能。</string>
   <string name="permission_details_uses">用途</string>
   <string name="permission_details_footer_title">亲自核实</string>
   <string name="permission_details_footer">本应用完全开源。以上每项权限都在清单文件中声明，你可以在 GitHub 上查看使用这些权限的代码，也可以核实应用不会发起任何网络请求。</string>
-  <string name="profile_github_title">打开 GitHub 仓库</string>
-  <string name="profile_github_subtitle">查看源代码和发布版本</string>
-  <string name="profile_github_project_url">https://github.com/EvanKoe/expressive-cutout</string>
-  <string name="profile_github_url">https://github.com/EvanKoe</string>
-  <string name="profile_linkedin_url">https://www.linkedin.com/in/evan-koehler-it/</string>
-  <string name="profile_reddit_url">https://www.reddit.com/r/ExpressiveByEvan</string>
-  <string name="edroid_github_url">https://github.com/EvanKoe/E-Droid/</string>
   <string name="app_tagline">遵循 Google Material Expressive 设计的离线灵动岛</string>
-  <string name="app_icon_description">Expressive Cutout 图标</string>
-  <string name="dev_card_author">Expressive By Evan</string>
-  <string name="dev_card_github">在 GitHub 上查看</string>
-  <string name="dev_card_linkedin">LinkedIn</string>
-  <string name="dev_card_reddit">Reddit</string>
-  <string name="dev_card_avatar">开发者照片</string>
-  <string name="profile_coffee_title">请我喝杯咖啡</string>
-  <string name="profile_coffee_subtitle">支持原开发者</string>
-  <string name="profile_coffee_url">https://buymeacoffee.com/evankoe</string>
+  <string name="app_icon_description">Gracie\'s Island 图标</string>
   <string name="theme_system">跟随系统</string>
   <string name="theme_light">浅色</string>
   <string name="theme_dark">深色</string>
   <string name="export_to_path">设置已保存至</string>
   <string name="export_failed">导出失败</string>
   <string name="import_success">设置已导入</string>
-  <string name="import_invalid">不是有效的 Expressive Cutout 设置文件</string>
+  <string name="import_invalid">不是有效的 Gracie\'s Island 设置文件</string>
   <string name="import_failed">导入失败</string>
   <string name="bgColor_oled_title">使用 OLED 纯黑</string>
   <string name="bgColor_oled_desc">使用纯黑色，降低 OLED 屏幕的功耗</string>
@@ -734,8 +719,6 @@
   <string name="width">宽度</string>
   <string name="size">大小</string>
   <string name="height">高度</string>
-  <string name="edroid_title">发现 E-Droid</string>
-  <string name="edroid_desc">发现 E-Droid，一款采用 Material Expressive 设计的 F-Droid 客户端</string>
   <string name="hotspot_count_title">显示已连接设备</string>
   <string name="hotspot_count_desc">显示连接到热点的设备数量，并在展开事件时列出这些设备</string>
   <string name="requires_shizuku_access">需要 Shizuku 使用权限</string>
@@ -763,4 +746,8 @@
     <plurals name="downloads_running">
         <item quantity="other">%d 个下载</item>
     </plurals>
+    <string name="reply_cancel">取消回复</string>
+    <string name="reply_send">发送回复</string>
+    <string name="preview_notification_icon">通知图标</string>
+    <string name="preview_system_icon">系统图标</string>
 </resources>

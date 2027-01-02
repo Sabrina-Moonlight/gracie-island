@@ -790,21 +790,6 @@
     <string name="changelog_subtitle">Newest first. The app is in beta — versions below 0.1.0 were development builds and were never published.</string>
     <string name="changelog_features">Features</string>
     <string name="changelog_fixes">Bug fixes</string>
-    <string name="profile_github_title">Open GitHub repository</string>
-    <string name="profile_github_subtitle">View the source code and releases</string>
-    <string name="profile_github_project_url">https://github.com/EvanKoe/expressive-cutout</string>
-    <string name="profile_github_url">https://github.com/EvanKoe</string>
-    <string name="profile_linkedin_url">https://www.linkedin.com/in/evan-koehler-it/</string>
-    <string name="profile_reddit_url">https://www.reddit.com/r/ExpressiveByEvan</string>
-    <string name="edroid_github_url">https://github.com/EvanKoe/E-Droid/</string>
-    <string name="dev_card_author">Expressive By Evan</string>
-    <string name="dev_card_github">View on GitHub</string>
-    <string name="dev_card_linkedin">LinkedIn</string>
-    <string name="dev_card_reddit">Reddit</string>
-    <string name="dev_card_avatar">Photo of the developer</string>
-    <string name="profile_coffee_title">Buy me a coffee</string>
-    <string name="profile_coffee_subtitle">Support the developer</string>
-    <string name="profile_coffee_url">https://buymeacoffee.com/evankoe</string>
     <string name="music_progress_color_default">Default (white)</string>
     <string name="widgets_customText_title">Custom text</string>
     <string name="widgets_spacer_title">Spacer</string>
@@ -825,8 +810,6 @@
     <string name="width">Width</string>
     <string name="size">Size</string>
     <string name="height">Height</string>
-    <string name="edroid_title">Discover E-Droid</string>
-    <string name="edroid_desc">Discover E-Droid, your new Material Expressive F-Droid client</string>
     <string name="hotspot_count_title">Show connected devices</string>
     <string name="hotspot_count_desc">Show how many devices are connected to your hotspot, and list them when the event is expanded</string>
     <string name="requires_shizuku_access">Requires Shizuku access</string>
@@ -838,4 +821,8 @@
         <item quantity="one">%d download</item>
         <item quantity="other">%d downloads</item>
     </plurals>
+    <string name="reply_cancel">Cancel reply</string>
+    <string name="reply_send">Send reply</string>
+    <string name="preview_notification_icon">Notification icon</string>
+    <string name="preview_system_icon">System icon</string>
 </resources>

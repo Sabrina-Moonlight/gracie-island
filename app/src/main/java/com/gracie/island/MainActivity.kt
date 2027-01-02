@@ -1,0 +1,70 @@
+package com.gracie.island
+
+import com.gracie.island.system.ShizukuStatus
+import com.gracie.island.system.ShizukuState
+import android.Manifest
+import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gracie.island.permissions.Permissions
+import com.gracie.island.service.CutoutNotificationListenerService
+import com.gracie.island.system.AppLocale
+import com.gracie.island.ui.AppViewModel
+import com.gracie.island.ui.MainScreen
+import com.gracie.island.ui.theme.GracieIslandTheme
+import com.gracie.island.ui.theme.isDark
+
+/** Single-activity host. The overlay itself runs independently in the services. */
+class MainActivity : ComponentActivity() {
+
+    /** Localises the whole settings UI to the picked language. See [AppLocale]. */
+    override fun attachBaseContext(newBase: Context) =
+        super.attachBaseContext(AppLocale.wrap(newBase))
+
+    /**
+     * Hosts the whole settings UI: one edge-to-edge activity with the Compose tree rooted here, so
+     * the system bars follow the app theme.
+     */
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // Headphone battery needs "Nearby devices". With Shizuku ready the app grants it itself.
+        if (!Permissions.isBluetoothConnectGranted(this) && ShizukuState.status.value != ShizukuStatus.READY) {
+            requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 0)
+        }
+        setContent {
+            val viewModel: AppViewModel = viewModel()
+            val theme by viewModel.theme.collectAsStateWithLifecycle()
+            val darkTheme = theme.isDark()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .isAppearanceLightStatusBars = !darkTheme
+            }
+            GracieIslandTheme(appTheme = theme) {
+                MainScreen(viewModel)
+            }
+        }
+    }
+
+    /**
+     * Re-arms the notification listener on the way back into the app. The framework silently
+     * unbinds it after an app update while the grant still reads as given, which would leave every
+     * dynamic tile starved with nothing to show the user is wrong.
+     */
+    override fun onResume() {
+        super.onResume()
+
+        if (Permissions.isNotificationAccessGranted(this) &&
+            !CutoutNotificationListenerService.bound.value
+        ) {
+            CutoutNotificationListenerService.requestRebind(this)
+        }
+    }
+}

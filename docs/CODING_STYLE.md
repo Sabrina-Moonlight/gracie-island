@@ -1,4 +1,4 @@
-# Coding style — Expressive Cutout
+# Coding style — Gracie's Island
 
 This document describes the conventions used throughout the project. They are intended to
 be boring, predictable, and enforceable by tooling. When in doubt, prefer the choice that
@@ -23,8 +23,8 @@ Formatting is expected to match the default IntelliJ/Android Studio Kotlin forma
 Source is grouped by **feature/responsibility**, not by Android component type:
 
 ```
-com.ekoehler.expressivecutout
-├── ExpressiveCutoutApp.kt  Application: process-lifetime singletons + hidden-API exemption
+com.gracie.island
+├── GracieIslandApp.kt  Application: process-lifetime singletons + hidden-API exemption
 ├── MainActivity.kt         The single activity, hosting MainScreen
 ├── core/          Pure model, the event buses, and the shortcut executor (no Android UI,
 │                  no framework services)

@@ -108,4 +108,14 @@
     <string name="relative_time_minutes">hace %1$d min</string>
     <string name="relative_time_hours">hace %1$d h</string>
     <string name="relative_time_days">hace %1$d d</string>
+  <string name="music_swipe_controls_title">Deslizar para controlar la música</string>
+  <string name="music_swipe_controls_desc">Desliza a los lados para cambiar de canción, arriba o abajo para pausar</string>
+  <string name="music_ring_motion_title">Anillo en movimiento</string>
+  <string name="music_ring_motion_desc">El anillo de la carátula gira mientras escuchas</string>
+  <string name="permission_dot_deafen_title">Botón de ensordecer</string>
+  <string name="permission_dot_deafen_desc">Toca el punto del micrófono en una llamada para ensordecer</string>
+  <string name="behaviour_cooldown_title">Pausa entre avisos</string>
+  <string name="behaviour_cooldown_desc">Omite otro aviso de la misma app en menos de 5 segundos</string>
+  <string name="event_headphone_low_title">Batería baja desde</string>
+  <string name="phone_active_button_color_label">Botones activos en llamada (silenciar y altavoz)</string>
 </resources>

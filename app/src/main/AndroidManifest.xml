@@ -41,7 +41,7 @@
     </queries>
 
     <application
-        android:name=".ExpressiveCutoutApp"
+        android:name=".GracieIslandApp"
         android:allowBackup="true"
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
@@ -49,13 +49,13 @@
         android:localeConfig="@xml/locales_config"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@style/Theme.ExpressiveCutout">
+        android:theme="@style/Theme.GracieIsland">
 
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:label="@string/app_name"
-            android:theme="@style/Theme.ExpressiveCutout">
+            android:theme="@style/Theme.GracieIsland">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

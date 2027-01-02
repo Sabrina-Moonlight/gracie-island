@@ -749,21 +749,6 @@
     <string name="changelog_subtitle">De la más nueva a la más antigua. La app está en beta: las versiones anteriores a 0.1.0 eran de desarrollo y nunca se publicaron.</string>
     <string name="changelog_features">Funciones</string>
     <string name="changelog_fixes">Errores corregidos</string>
-    <string name="profile_github_title">Abrir repositorio de GitHub</string>
-    <string name="profile_github_subtitle">Ver el código fuente y las versiones</string>
-    <string name="profile_github_project_url">https://github.com/EvanKoe/expressive-cutout</string>
-    <string name="profile_github_url">https://github.com/EvanKoe</string>
-    <string name="profile_linkedin_url">https://www.linkedin.com/in/evan-koehler-it/</string>
-    <string name="profile_reddit_url">https://www.reddit.com/r/ExpressiveByEvan</string>
-    <string name="edroid_github_url">https://github.com/EvanKoe/E-Droid/</string>
-    <string name="dev_card_author">Expressive By Evan</string>
-    <string name="dev_card_github">Ver en GitHub</string>
-    <string name="dev_card_linkedin">LinkedIn</string>
-    <string name="dev_card_reddit">Reddit</string>
-    <string name="dev_card_avatar">Foto del desarrollador</string>
-    <string name="profile_coffee_title">Invítame un café</string>
-    <string name="profile_coffee_subtitle">Apoyar al desarrollador</string>
-    <string name="profile_coffee_url">https://buymeacoffee.com/evankoe</string>
     <string name="music_progress_color_default">Predeterminado (blanco)</string>
     <string name="widgets_customText_title">Texto propio</string>
     <string name="widgets_spacer_title">Separador</string>
@@ -784,8 +769,6 @@
     <string name="width">Ancho</string>
     <string name="size">Tamaño</string>
     <string name="height">Alto</string>
-    <string name="edroid_title">Descubre E-Droid</string>
-    <string name="edroid_desc">Descubre E-Droid, tu nuevo cliente de F-Droid con Material Expressive</string>
     <string name="hotspot_count_title">Mostrar dispositivos conectados</string>
     <string name="hotspot_count_desc">Muestra cuántos dispositivos hay conectados a tu punto de acceso y los lista al expandir el evento</string>
     <string name="requires_shizuku_access">Requiere acceso de Shizuku</string>
@@ -797,4 +780,8 @@
         <item quantity="one">%d descarga</item>
         <item quantity="other">%d descargas</item>
     </plurals>
+    <string name="reply_cancel">Cancelar respuesta</string>
+    <string name="reply_send">Enviar respuesta</string>
+    <string name="preview_notification_icon">Icono de notificación</string>
+    <string name="preview_system_icon">Icono del sistema</string>
 </resources>

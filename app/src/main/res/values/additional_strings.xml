@@ -108,4 +108,14 @@
   <string name="relative_time_minutes">%1$dm ago</string>
   <string name="relative_time_hours">%1$dh ago</string>
   <string name="relative_time_days">%1$dd ago</string>
+  <string name="music_swipe_controls_title">Swipe to control music</string>
+  <string name="music_swipe_controls_desc">Swipe the music pill sideways to change song, up or down to pause</string>
+  <string name="music_ring_motion_title">Moving ring</string>
+  <string name="music_ring_motion_desc">The ring around the cover spins while you listen</string>
+  <string name="permission_dot_deafen_title">Deafen button</string>
+  <string name="permission_dot_deafen_desc">Tap the microphone dot during a call to deafen</string>
+  <string name="behaviour_cooldown_title">Pause between notifications</string>
+  <string name="behaviour_cooldown_desc">Skip a new one from the same app within 5 seconds</string>
+  <string name="event_headphone_low_title">Low battery from</string>
+  <string name="phone_active_button_color_label">Active call buttons (mute and speaker)</string>
 </resources>
